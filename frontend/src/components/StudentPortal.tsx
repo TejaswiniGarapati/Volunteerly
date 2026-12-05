@@ -1,0 +1,2093 @@
+import {useCallback, useEffect, useState, type FormEvent} from 'react';
+import {
+  Award,
+  CalendarCheck,
+  CheckCircle2,
+  ClipboardList,
+  Compass,
+  FileCheck2,
+  LayoutDashboard,
+  MapPin,
+  Menu,
+  Search,
+  UserCog,
+  X,
+  XCircle,
+} from 'lucide-react';
+import {useAuth} from '../context/AuthContext';
+import {StudentCertificatesSection} from './StudentCertificatesSection';
+import {
+  cancelStudentRegistrationApi,
+  fetchEventDetailApi,
+  fetchEventsApi,
+  fetchStudentAttendanceApi,
+  fetchStudentCreditsApi,
+  fetchStudentProfileApi,
+  fetchStudentRegistrationsApi,
+  fetchStudentTasksApi,
+  registerForEventApi,
+  updateStudentProfileApi,
+  updateStudentTaskStatusApi,
+  type DiscoveredEventDto,
+  type PaginationDto,
+  type StudentAttendanceItemDto,
+  type StudentCreditsResponse,
+  type StudentDashboardStatsDto,
+  type StudentProfileDto,
+  type StudentRegistrationItemDto,
+  type StudentTaskItemDto,
+  type TaskStatus,
+} from '../services/api';
+
+type StudentSection =
+  | 'overview'
+  | 'discover'
+  | 'registrations'
+  | 'tasks'
+  | 'attendance'
+  | 'credits'
+  | 'certificates'
+  | 'profile';
+
+const NAV_ITEMS: Array<{
+  id: StudentSection;
+  label: string;
+  icon: typeof LayoutDashboard;
+}> = [
+  {id: 'overview', label: 'Overview', icon: LayoutDashboard},
+  {id: 'discover', label: 'Discover Events', icon: Compass},
+  {id: 'registrations', label: 'My Registrations', icon: CalendarCheck},
+  {id: 'tasks', label: 'My Tasks', icon: ClipboardList},
+  {id: 'attendance', label: 'Attendance', icon: CheckCircle2},
+  {id: 'credits', label: 'Credits & Ledger', icon: Award},
+  {id: 'certificates', label: 'My Certificates', icon: FileCheck2},
+  {id: 'profile', label: 'Edit Profile', icon: UserCog},
+];
+
+function formatDateTime(iso?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function formatDateShort(iso?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+function statusTextTone(status: string): string {
+  switch (status) {
+    case 'approved':
+    case 'completed':
+    case 'verified':
+    case 'present':
+    case 'published':
+    case 'earned':
+    case 'bonus':
+      return 'text-[#166534]';
+    case 'pending':
+    case 'in_progress':
+    case 'ongoing':
+    case 'marked':
+    case 'adjustment':
+      return 'text-[#92400E]';
+    case 'rejected':
+    case 'cancelled':
+    case 'absent':
+    case 'reversal':
+      return 'text-[#991B1B]';
+    default:
+      return 'text-ink-secondary';
+  }
+}
+
+function formatLabel(value: string): string {
+  return value.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+export function StudentPortal({
+  onVerifyCertificate,
+}: {
+  onVerifyCertificate?: (code: string) => void;
+} = {}) {
+  const {token, user, refreshSession} = useAuth();
+  const [section, setSection] = useState<StudentSection>('overview');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  const [banner, setBanner] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  // Overview & Profile state
+  const [profile, setProfile] = useState<StudentProfileDto | null>(null);
+  const [stats, setStats] = useState<StudentDashboardStatsDto | null>(null);
+  const [profileLoading, setProfileLoading] = useState(true);
+  const [profileError, setProfileError] = useState<string | null>(null);
+
+  // Profile Edit state
+  const [editPhone, setEditPhone] = useState('');
+  const [editDepartment, setEditDepartment] = useState('');
+  const [editYear, setEditYear] = useState('');
+  const [editSkills, setEditSkills] = useState('');
+  const [editBio, setEditBio] = useState('');
+  const [profileSaving, setProfileSaving] = useState(false);
+
+  // Event Discovery state
+  const [searchQ, setSearchQ] = useState('');
+  const [filterCategory, setFilterCategory] = useState('');
+  const [filterLocation, setFilterLocation] = useState('');
+  const [filterSkill, setFilterSkill] = useState('');
+  const [filterRemote, setFilterRemote] = useState<'' | 'true' | 'false'>('');
+  const [filterSort, setFilterSort] = useState<'startDate' | 'credits' | 'newest'>('startDate');
+  const [filterOpenOnly, setFilterOpenOnly] = useState(false);
+  const [eventsPage, setEventsPage] = useState(1);
+  const [events, setEvents] = useState<DiscoveredEventDto[]>([]);
+  const [eventsPagination, setEventsPagination] = useState<PaginationDto | null>(null);
+  const [eventsLoading, setEventsLoading] = useState(false);
+  const [eventsError, setEventsError] = useState<string | null>(null);
+
+  // Event Detail & Registration modal
+  const [detailEvent, setDetailEvent] = useState<DiscoveredEventDto | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [motivationNote, setMotivationNote] = useState('');
+  const [registering, setRegistering] = useState(false);
+
+  // Registrations state
+  const [regStatusFilter, setRegStatusFilter] = useState('');
+  const [regPage, setRegPage] = useState(1);
+  const [registrations, setRegistrations] = useState<StudentRegistrationItemDto[]>([]);
+  const [regPagination, setRegPagination] = useState<PaginationDto | null>(null);
+  const [regLoading, setRegLoading] = useState(false);
+  const [regError, setRegError] = useState<string | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<StudentRegistrationItemDto | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelling, setCancelling] = useState(false);
+
+  // Tasks state
+  const [taskStatusFilter, setTaskStatusFilter] = useState('');
+  const [taskPage, setTaskPage] = useState(1);
+  const [tasks, setTasks] = useState<StudentTaskItemDto[]>([]);
+  const [taskPagination, setTaskPagination] = useState<PaginationDto | null>(null);
+  const [tasksLoading, setTasksLoading] = useState(false);
+  const [tasksError, setTasksError] = useState<string | null>(null);
+  const [taskCompleteTarget, setTaskCompleteTarget] = useState<StudentTaskItemDto | null>(null);
+  const [completionNote, setCompletionNote] = useState('');
+  const [taskUpdatingId, setTaskUpdatingId] = useState<string | null>(null);
+
+  // Attendance state
+  const [attPage, setAttPage] = useState(1);
+  const [attendance, setAttendance] = useState<StudentAttendanceItemDto[]>([]);
+  const [attPagination, setAttPagination] = useState<PaginationDto | null>(null);
+  const [attLoading, setAttLoading] = useState(false);
+  const [attError, setAttError] = useState<string | null>(null);
+
+  // Credits state
+  const [creditsPage, setCreditsPage] = useState(1);
+  const [creditsData, setCreditsData] = useState<StudentCreditsResponse | null>(null);
+  const [creditsLoading, setCreditsLoading] = useState(false);
+  const [creditsError, setCreditsError] = useState<string | null>(null);
+
+  const loadProfileSummary = useCallback(async () => {
+    setProfileLoading(true);
+    setProfileError(null);
+    try {
+      const res = await fetchStudentProfileApi(token);
+      setProfile(res.profile);
+      setStats(res.stats);
+      setEditPhone(res.profile.phone || '');
+      setEditDepartment(res.profile.department || '');
+      setEditYear(res.profile.yearOfStudy || '');
+      setEditSkills((res.profile.skills || []).join(', '));
+      setEditBio(res.profile.bio || '');
+    } catch (err) {
+      setProfileError(
+        err instanceof Error ? err.message : 'Unable to load student profile.'
+      );
+    } finally {
+      setProfileLoading(false);
+    }
+  }, [token]);
+
+  const loadDiscoverEvents = useCallback(async () => {
+    setEventsLoading(true);
+    setEventsError(null);
+    try {
+      const res = await fetchEventsApi(token, {
+        q: searchQ,
+        category: filterCategory,
+        location: filterLocation,
+        skill: filterSkill,
+        isRemote: filterRemote,
+        sort: filterSort,
+        openOnly: filterOpenOnly,
+        page: eventsPage,
+        limit: 10,
+      });
+      setEvents(res.events);
+      setEventsPagination(res.pagination);
+    } catch (err) {
+      setEventsError(err instanceof Error ? err.message : 'Failed to load events.');
+    } finally {
+      setEventsLoading(false);
+    }
+  }, [
+    token,
+    searchQ,
+    filterCategory,
+    filterLocation,
+    filterSkill,
+    filterRemote,
+    filterSort,
+    filterOpenOnly,
+    eventsPage,
+  ]);
+
+  const loadRegistrations = useCallback(async () => {
+    setRegLoading(true);
+    setRegError(null);
+    try {
+      const res = await fetchStudentRegistrationsApi(token, {
+        status: regStatusFilter,
+        page: regPage,
+        limit: 10,
+      });
+      setRegistrations(res.registrations);
+      setRegPagination(res.pagination);
+    } catch (err) {
+      setRegError(
+        err instanceof Error ? err.message : 'Failed to load registrations.'
+      );
+    } finally {
+      setRegLoading(false);
+    }
+  }, [token, regStatusFilter, regPage]);
+
+  const loadTasks = useCallback(async () => {
+    setTasksLoading(true);
+    setTasksError(null);
+    try {
+      const res = await fetchStudentTasksApi(token, {
+        status: taskStatusFilter,
+        page: taskPage,
+        limit: 10,
+      });
+      setTasks(res.tasks);
+      setTaskPagination(res.pagination);
+    } catch (err) {
+      setTasksError(err instanceof Error ? err.message : 'Failed to load tasks.');
+    } finally {
+      setTasksLoading(false);
+    }
+  }, [token, taskStatusFilter, taskPage]);
+
+  const loadAttendance = useCallback(async () => {
+    setAttLoading(true);
+    setAttError(null);
+    try {
+      const res = await fetchStudentAttendanceApi(token, {page: attPage, limit: 15});
+      setAttendance(res.attendance);
+      setAttPagination(res.pagination);
+    } catch (err) {
+      setAttError(err instanceof Error ? err.message : 'Failed to load attendance.');
+    } finally {
+      setAttLoading(false);
+    }
+  }, [token, attPage]);
+
+  const loadCredits = useCallback(async () => {
+    setCreditsLoading(true);
+    setCreditsError(null);
+    try {
+      const res = await fetchStudentCreditsApi(token, {page: creditsPage, limit: 15});
+      setCreditsData(res);
+    } catch (err) {
+      setCreditsError(err instanceof Error ? err.message : 'Failed to load credit ledger.');
+    } finally {
+      setCreditsLoading(false);
+    }
+  }, [token, creditsPage]);
+
+  useEffect(() => {
+    if (user?.role === 'student') {
+      void loadProfileSummary();
+    }
+  }, [user?.role, loadProfileSummary]);
+
+  useEffect(() => {
+    if (user?.role !== 'student') return;
+    if (section === 'overview') {
+      void loadRegistrations();
+      void loadTasks();
+    } else if (section === 'discover') {
+      void loadDiscoverEvents();
+    } else if (section === 'registrations') {
+      void loadRegistrations();
+    } else if (section === 'tasks') {
+      void loadTasks();
+    } else if (section === 'attendance') {
+      void loadAttendance();
+    } else if (section === 'credits') {
+      void loadCredits();
+    }
+  }, [
+    user?.role,
+    section,
+    loadDiscoverEvents,
+    loadRegistrations,
+    loadTasks,
+    loadAttendance,
+    loadCredits,
+  ]);
+
+  if (!user || user.role !== 'student') {
+    return (
+      <div className="bg-surface border border-border-subtle rounded-xl p-6 text-sm text-[#991B1B]">
+        Access restricted: Student volunteer account required.
+      </div>
+    );
+  }
+
+  const openEventDetail = async (eventId: string) => {
+    setDetailLoading(true);
+    setMotivationNote('');
+    try {
+      const res = await fetchEventDetailApi(token, eventId);
+      setDetailEvent(res.event);
+    } catch (err) {
+      setBanner({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Could not load event details.',
+      });
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const handleRegisterForEvent = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!detailEvent) return;
+    setRegistering(true);
+    setBanner(null);
+    try {
+      const res = await registerForEventApi(token, detailEvent._id, motivationNote.trim());
+      setBanner({type: 'success', text: res.message});
+      setDetailEvent(null);
+      await Promise.all([loadDiscoverEvents(), loadProfileSummary(), loadRegistrations()]);
+    } catch (err) {
+      setBanner({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Registration submission failed.',
+      });
+    } finally {
+      setRegistering(false);
+    }
+  };
+
+  const handleCancelRegistration = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!cancelTarget) return;
+    setCancelling(true);
+    setBanner(null);
+    try {
+      const res = await cancelStudentRegistrationApi(
+        token,
+        cancelTarget._id,
+        cancelReason.trim()
+      );
+      setBanner({type: 'success', text: res.message});
+      setCancelTarget(null);
+      setCancelReason('');
+      await Promise.all([loadRegistrations(), loadProfileSummary()]);
+    } catch (err) {
+      setBanner({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to cancel registration.',
+      });
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const handleTaskStatusChange = async (
+    task: StudentTaskItemDto,
+    nextStatus: TaskStatus,
+    note?: string
+  ) => {
+    setTaskUpdatingId(task._id);
+    setBanner(null);
+    try {
+      const res = await updateStudentTaskStatusApi(token, task._id, {
+        status: nextStatus,
+        ...(note !== undefined ? {completionNote: note} : {}),
+      });
+      setBanner({type: 'success', text: res.message});
+      setTaskCompleteTarget(null);
+      setCompletionNote('');
+      await Promise.all([loadTasks(), loadProfileSummary()]);
+    } catch (err) {
+      setBanner({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to update task.',
+      });
+    } finally {
+      setTaskUpdatingId(null);
+    }
+  };
+
+  const handleSaveProfile = async (e: FormEvent) => {
+    e.preventDefault();
+    setProfileSaving(true);
+    setBanner(null);
+    try {
+      const skillsArray = editSkills
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const res = await updateStudentProfileApi(token, {
+        phone: editPhone.trim(),
+        department: editDepartment.trim(),
+        yearOfStudy: editYear.trim(),
+        skills: skillsArray,
+        bio: editBio.trim(),
+      });
+      setProfile(res.profile);
+      setEditSkills((res.profile.skills || []).join(', '));
+      setBanner({type: 'success', text: res.message});
+      await refreshSession();
+    } catch (err) {
+      setBanner({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to save profile.',
+      });
+    } finally {
+      setProfileSaving(false);
+    }
+  };
+
+  const activeNav = NAV_ITEMS.find((n) => n.id === section);
+
+  return (
+    <div className="flex flex-col lg:flex-row gap-6 lg:gap-8 items-start">
+      {/* Mobile Workspace Bar */}
+      <div className="w-full lg:hidden bg-surface border border-border-subtle rounded-xl px-4 py-3 flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="text-xs text-ink-secondary">Student Portal</div>
+          <div className="text-sm font-semibold text-ink-primary truncate">
+            {activeNav?.label}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => setMobileNavOpen((prev) => !prev)}
+          aria-expanded={mobileNavOpen}
+          aria-label="Toggle student navigation"
+          className="px-3 py-2 min-h-[44px] text-xs font-medium bg-surface-muted border border-border-subtle rounded-lg text-ink-primary inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+          Menu
+        </button>
+      </div>
+
+      {/* Responsive Sidebar */}
+      <aside
+        className={`${
+          mobileNavOpen ? 'block' : 'hidden'
+        } lg:block w-full lg:w-64 shrink-0 bg-surface border border-border-subtle rounded-xl p-4 space-y-5`}
+      >
+        <div className="pb-4 border-b border-border-subtle space-y-1">
+          <div className="text-xs text-ink-secondary">Student Volunteer</div>
+          <div className="text-sm font-semibold text-ink-primary truncate">
+            {profile?.fullName || user.email}
+          </div>
+          <div className="text-xs font-mono text-ink-secondary tabular-nums">
+            {user.uniquePlatformId || user.email}
+          </div>
+        </div>
+
+        <nav className="space-y-1" aria-label="Student portal navigation">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = section === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setSection(item.id);
+                  setMobileNavOpen(false);
+                }}
+                className={`w-full flex items-center gap-3 px-3 py-2.5 min-h-[40px] rounded-lg text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'bg-sage-tint text-sage font-semibold'
+                    : 'text-ink-secondary hover:bg-surface-muted hover:text-ink-primary'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="pt-4 border-t border-border-subtle flex items-baseline justify-between">
+          <span className="text-xs text-ink-secondary">Verified Balance</span>
+          <span className="text-base font-semibold font-mono tabular-nums text-sage">
+            {stats?.totalCredits ?? profile?.totalCredits ?? 0} pts
+          </span>
+        </div>
+      </aside>
+
+      {/* Main Workspace */}
+      <div className="flex-1 min-w-0 w-full space-y-6">
+        {banner && (
+          <div
+            role="status"
+            className={`px-4 py-3 rounded-xl border text-sm flex items-center justify-between gap-4 ${
+              banner.type === 'success'
+                ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#166534]'
+                : 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+            }`}
+          >
+            <span>{banner.text}</span>
+            <button
+              type="button"
+              onClick={() => setBanner(null)}
+              aria-label="Dismiss notification"
+              className="text-xs font-medium underline cursor-pointer shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* OVERVIEW */}
+        {section === 'overview' && (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h1 className="text-2xl font-semibold text-ink-primary">
+                  Welcome back, {profile?.fullName || 'Volunteer'}
+                </h1>
+                <p className="text-sm text-ink-secondary mt-1">
+                  {profile
+                    ? `${profile.institution} · ${profile.department} · ${profile.yearOfStudy}`
+                    : 'Verified volunteer workspace'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSection('discover')}
+                className="px-4 py-2.5 text-sm font-medium text-white bg-sage rounded-lg hover:bg-sage-hover transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Browse Events
+              </button>
+            </div>
+
+            {profileError && (
+              <div className="p-4 rounded-xl border border-[#FECACA] bg-[#FEF2F2] text-sm text-[#991B1B]">
+                {profileError}
+              </div>
+            )}
+
+            {profileLoading ? (
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                {[1, 2, 3, 4].map((k) => (
+                  <div
+                    key={k}
+                    className="h-24 rounded-xl border border-border-subtle bg-surface animate-pulse"
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="bg-surface border border-border-subtle rounded-xl p-5">
+                  <div className="text-xs text-ink-secondary">Credit Balance</div>
+                  <div className="text-2xl font-semibold font-mono tabular-nums text-sage mt-1">
+                    {stats?.totalCredits ?? 0}
+                  </div>
+                </div>
+                <div className="bg-surface border border-border-subtle rounded-xl p-5">
+                  <div className="text-xs text-ink-secondary">Verified Hours</div>
+                  <div className="text-2xl font-semibold font-mono tabular-nums text-ink-primary mt-1">
+                    {stats?.totalHoursServed ?? 0}
+                  </div>
+                </div>
+                <div className="bg-surface border border-border-subtle rounded-xl p-5">
+                  <div className="text-xs text-ink-secondary">Approved Events</div>
+                  <div className="text-2xl font-semibold font-mono tabular-nums text-ink-primary mt-1">
+                    {stats?.approvedRegistrations ?? 0}
+                  </div>
+                </div>
+                <div className="bg-surface border border-border-subtle rounded-xl p-5">
+                  <div className="text-xs text-ink-secondary">Completed Tasks</div>
+                  <div className="text-2xl font-semibold font-mono tabular-nums text-ink-primary mt-1">
+                    {stats?.completedTasks ?? 0}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {profile && (
+              <div className="bg-surface border border-border-subtle rounded-xl p-6 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-border-subtle">
+                  <div>
+                    <h2 className="text-base font-semibold text-ink-primary">
+                      Volunteer Profile Summary
+                    </h2>
+                    <div className="text-xs text-ink-secondary mt-1">
+                      Roll No. {profile.studentRollNumber} · Contact {profile.phone}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSection('profile')}
+                    className="text-xs font-medium text-sage hover:underline whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-center"
+                  >
+                    Edit Profile
+                  </button>
+                </div>
+
+                <div className="grid sm:grid-cols-2 gap-4 text-sm">
+                  <div>
+                    <div className="text-xs text-ink-secondary">Skills</div>
+                    <div className="text-ink-primary mt-1">
+                      {profile.skills?.length
+                        ? profile.skills.join(' · ')
+                        : 'No skills added yet'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs text-ink-secondary">Bio</div>
+                    <div className="text-ink-primary mt-1">
+                      {profile.bio || 'No bio provided yet.'}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="grid lg:grid-cols-2 gap-6">
+              <div className="bg-surface border border-border-subtle rounded-xl p-6 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-base font-semibold text-ink-primary">
+                    Recent Registrations
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setSection('registrations')}
+                    className="text-xs font-medium text-sage hover:underline cursor-pointer"
+                  >
+                    View all
+                  </button>
+                </div>
+                {registrations.length === 0 ? (
+                  <p className="text-sm text-ink-secondary">
+                    You have not applied to any volunteer events yet.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-border-subtle">
+                    {registrations.slice(0, 4).map((reg) => (
+                      <div key={reg._id} className="py-3 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-ink-primary truncate">
+                            {reg.event?.title || 'Event'}
+                          </div>
+                          <div className="text-xs text-ink-secondary">
+                            {reg.event?.ngo?.organizationName || 'NGO'} ·{' '}
+                            {formatDateShort(reg.event?.startDate)}
+                          </div>
+                        </div>
+                        <span
+                          className={`text-xs font-medium whitespace-nowrap ${statusTextTone(
+                            reg.status
+                          )}`}
+                        >
+                          {formatLabel(reg.status)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-surface border border-border-subtle rounded-xl p-6 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-base font-semibold text-ink-primary">
+                    Assigned Tasks
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setSection('tasks')}
+                    className="text-xs font-medium text-sage hover:underline cursor-pointer"
+                  >
+                    Manage tasks
+                  </button>
+                </div>
+                {tasks.length === 0 ? (
+                  <p className="text-sm text-ink-secondary">
+                    Tasks appear here once an NGO approves your registration and allocates work.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-border-subtle">
+                    {tasks.slice(0, 4).map((t) => (
+                      <div key={t._id} className="py-3 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-ink-primary truncate">
+                            {t.title}
+                          </div>
+                          <div className="text-xs text-ink-secondary">
+                            {t.event?.title || 'Event'} · {formatLabel(t.priority)} priority
+                          </div>
+                        </div>
+                        <span
+                          className={`text-xs font-medium whitespace-nowrap ${statusTextTone(
+                            t.status
+                          )}`}
+                        >
+                          {formatLabel(t.status)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* DISCOVER EVENTS */}
+        {section === 'discover' && (
+          <div className="space-y-6">
+            <div>
+              <h1 className="text-2xl font-semibold text-ink-primary">Discover Events</h1>
+              <p className="text-sm text-ink-secondary mt-1">
+                Search published volunteering opportunities and submit applications to verified NGOs.
+              </p>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setEventsPage(1);
+                void loadDiscoverEvents();
+              }}
+              className="bg-surface border border-border-subtle rounded-xl p-5 space-y-4"
+            >
+              <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div>
+                  <label htmlFor="ev-q" className="block text-xs text-ink-secondary mb-1">
+                    Keyword
+                  </label>
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-ink-secondary absolute left-3 top-2.5" />
+                    <input
+                      id="ev-q"
+                      type="text"
+                      value={searchQ}
+                      onChange={(e) => {
+                        setSearchQ(e.target.value);
+                        setEventsPage(1);
+                      }}
+                      placeholder="Title, cause, city..."
+                      className="w-full pl-9 pr-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="ev-cat" className="block text-xs text-ink-secondary mb-1">
+                    Category
+                  </label>
+                  <input
+                    id="ev-cat"
+                    type="text"
+                    value={filterCategory}
+                    onChange={(e) => {
+                      setFilterCategory(e.target.value);
+                      setEventsPage(1);
+                    }}
+                    placeholder="e.g. Environment, Education"
+                    className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="ev-loc" className="block text-xs text-ink-secondary mb-1">
+                    Location
+                  </label>
+                  <input
+                    id="ev-loc"
+                    type="text"
+                    value={filterLocation}
+                    onChange={(e) => {
+                      setFilterLocation(e.target.value);
+                      setEventsPage(1);
+                    }}
+                    placeholder="City or district"
+                    className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="ev-skill" className="block text-xs text-ink-secondary mb-1">
+                    Required Skill
+                  </label>
+                  <input
+                    id="ev-skill"
+                    type="text"
+                    value={filterSkill}
+                    onChange={(e) => {
+                      setFilterSkill(e.target.value);
+                      setEventsPage(1);
+                    }}
+                    placeholder="e.g. First Aid, Teaching"
+                    className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-border-subtle">
+                <div className="flex flex-wrap items-center gap-4">
+                  <div className="flex items-center gap-1 p-1 bg-surface-muted rounded-lg">
+                    {(
+                      [
+                        {value: '', label: 'All Modes'},
+                        {value: 'false', label: 'On-Site'},
+                        {value: 'true', label: 'Remote'},
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        onClick={() => {
+                          setFilterRemote(opt.value);
+                          setEventsPage(1);
+                        }}
+                        className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          filterRemote === opt.value
+                            ? 'bg-surface text-ink-primary shadow-sm'
+                            : 'text-ink-secondary hover:text-ink-primary'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <label className="inline-flex items-center gap-2 text-xs text-ink-primary cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={filterOpenOnly}
+                      onChange={(e) => {
+                        setFilterOpenOnly(e.target.checked);
+                        setEventsPage(1);
+                      }}
+                      className="rounded border-border-subtle text-sage focus:ring-sage"
+                    />
+                    Open spots only
+                  </label>
+
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="ev-sort" className="text-xs text-ink-secondary">
+                      Sort
+                    </label>
+                    <select
+                      id="ev-sort"
+                      value={filterSort}
+                      onChange={(e) => {
+                        setFilterSort(e.target.value as 'startDate' | 'credits' | 'newest');
+                        setEventsPage(1);
+                      }}
+                      className="px-2.5 py-1.5 text-xs bg-canvas border border-border-subtle rounded-lg"
+                    >
+                      <option value="startDate">Soonest Start Date</option>
+                      <option value="credits">Highest Credits</option>
+                      <option value="newest">Newly Posted</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQ('');
+                      setFilterCategory('');
+                      setFilterLocation('');
+                      setFilterSkill('');
+                      setFilterRemote('');
+                      setFilterOpenOnly(false);
+                      setFilterSort('startDate');
+                      setEventsPage(1);
+                    }}
+                    className="px-3 py-2 text-xs font-medium text-ink-secondary hover:text-ink-primary cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Reset Filters
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 text-xs font-medium text-white bg-sage rounded-lg hover:bg-sage-hover transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Search
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            {eventsError && (
+              <div className="p-4 rounded-xl border border-[#FECACA] bg-[#FEF2F2] text-sm text-[#991B1B]">
+                {eventsError}
+              </div>
+            )}
+
+            {eventsLoading ? (
+              <div className="space-y-3">
+                {[1, 2, 3].map((k) => (
+                  <div
+                    key={k}
+                    className="h-32 rounded-xl border border-border-subtle bg-surface animate-pulse"
+                  />
+                ))}
+              </div>
+            ) : events.length === 0 ? (
+              <div className="bg-surface border border-border-subtle rounded-xl p-8 text-center space-y-3">
+                <p className="text-sm text-ink-secondary">
+                  No volunteering events match your current filters.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQ('');
+                    setFilterCategory('');
+                    setFilterLocation('');
+                    setFilterSkill('');
+                    setFilterRemote('');
+                    setFilterOpenOnly(false);
+                    setEventsPage(1);
+                  }}
+                  className="px-4 py-2 text-xs font-medium text-white bg-sage rounded-lg hover:bg-sage-hover cursor-pointer"
+                >
+                  Show All Published Events
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {events.map((ev) => (
+                  <article
+                    key={ev._id}
+                    className="bg-surface border border-border-subtle rounded-xl p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5"
+                  >
+                    <div className="space-y-2 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-ink-secondary">
+                        <span>{ev.category}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{ev.ngo?.organizationName || 'Verified NGO'}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-1">
+                          <MapPin className="w-3.5 h-3.5" />
+                          {ev.location} ({ev.isRemote ? 'Remote' : 'On-site'})
+                        </span>
+                      </div>
+
+                      <h3 className="text-lg font-semibold text-ink-primary">
+                        {ev.title}
+                      </h3>
+
+                      <p className="text-sm text-ink-secondary line-clamp-2 max-w-3xl">
+                        {ev.description}
+                      </p>
+
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-ink-secondary pt-1 font-mono tabular-nums">
+                        <span>Starts {formatDateShort(ev.startDate)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>Deadline {formatDateShort(ev.registrationDeadline)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {ev.spotsRemaining} of {ev.maxVolunteers} spots open
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-sage font-medium">
+                          {ev.creditAwardMode === 'per_hour'
+                            ? `${ev.creditsOffered} pts/hr (cap ${ev.maxCreditsPerEvent})`
+                            : `${ev.creditsOffered} pts/event`}
+                        </span>
+                      </div>
+
+                      {ev.requiredSkills.length > 0 && (
+                        <div className="text-xs text-ink-secondary">
+                          Skills: {ev.requiredSkills.join(' · ')}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row lg:flex-col items-stretch sm:items-center lg:items-end gap-2 shrink-0">
+                      {ev.myRegistration && (
+                        <span
+                          className={`text-xs font-medium ${statusTextTone(
+                            ev.myRegistration.status
+                          )}`}
+                        >
+                          Application: {formatLabel(ev.myRegistration.status)}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void openEventDetail(ev._id)}
+                        className="px-4 py-2 text-xs font-medium text-white bg-sage rounded-lg hover:bg-sage-hover transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {ev.myRegistration ? 'View Details' : 'View & Apply'}
+                      </button>
+                    </div>
+                  </article>
+                ))}
+
+                {eventsPagination && eventsPagination.totalPages > 1 && (
+                  <div className="flex items-center justify-between pt-2">
+                    <span className="text-xs text-ink-secondary font-mono tabular-nums">
+                      Page {eventsPagination.page} of {eventsPagination.totalPages} ·{' '}
+                      {eventsPagination.total} total events
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={eventsPage <= 1}
+                        onClick={() => setEventsPage((p) => Math.max(1, p - 1))}
+                        className="px-3 py-1.5 text-xs border border-border-subtle rounded-lg bg-surface disabled:opacity-40 cursor-pointer"
+                      >
+                        Previous
+                      </button>
+                      <button
+                        type="button"
+                        disabled={eventsPage >= eventsPagination.totalPages}
+                        onClick={() => setEventsPage((p) => p + 1)}
+                        className="px-3 py-1.5 text-xs border border-border-subtle rounded-lg bg-surface disabled:opacity-40 cursor-pointer"
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* MY REGISTRATIONS */}
+        {section === 'registrations' && (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h1 className="text-2xl font-semibold text-ink-primary">
+                  My Registrations
+                </h1>
+                <p className="text-sm text-ink-secondary mt-1">
+                  Track pending approvals, accepted spots, NGO feedback, and cancellations.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-surface-muted rounded-lg">
+                {(
+                  [
+                    {value: '', label: 'All'},
+                    {value: 'pending', label: 'Pending'},
+                    {value: 'approved', label: 'Approved'},
+                    {value: 'rejected', label: 'Rejected'},
+                    {value: 'cancelled', label: 'Cancelled'},
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.label}
+                    type="button"
+                    onClick={() => {
+                      setRegStatusFilter(tab.value);
+                      setRegPage(1);
+                    }}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      regStatusFilter === tab.value
+                        ? 'bg-surface text-ink-primary shadow-sm'
+                        : 'text-ink-secondary hover:text-ink-primary'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {regError && (
+              <div className="p-4 rounded-xl border border-[#FECACA] bg-[#FEF2F2] text-sm text-[#991B1B]">
+                {regError}
+              </div>
+            )}
+
+            {regLoading ? (
+              <div className="h-44 rounded-xl border border-border-subtle bg-surface animate-pulse" />
+            ) : registrations.length === 0 ? (
+              <div className="bg-surface border border-border-subtle rounded-xl p-8 text-center space-y-3">
+                <p className="text-sm text-ink-secondary">
+                  No registrations found for this filter.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setSection('discover')}
+                  className="px-4 py-2 text-xs font-medium text-white bg-sage rounded-lg hover:bg-sage-hover cursor-pointer"
+                >
+                  Discover Events
+                </button>
+              </div>
+            ) : (
+              <div className="bg-surface border border-border-subtle rounded-xl divide-y divide-border-subtle">
+                {registrations.map((reg) => {
+                  const canCancel =
+                    (reg.status === 'pending' || reg.status === 'approved') &&
+                    reg.event?.status !== 'completed' &&
+                    reg.event?.status !== 'cancelled' &&
+                    reg.attendance?.status !== 'present';
+
+                  return (
+                    <div
+                      key={reg._id}
+                      className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                    >
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-ink-secondary">
+                          <span className={`font-semibold ${statusTextTone(reg.status)}`}>
+                            {formatLabel(reg.status)}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{reg.event?.ngo?.organizationName || 'NGO'}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono tabular-nums">
+                            Applied {formatDateShort(reg.registeredAt)}
+                          </span>
+                        </div>
+                        <div className="text-base font-semibold text-ink-primary">
+                          {reg.event?.title || 'Event'}
+                        </div>
+                        <div className="text-xs text-ink-secondary font-mono tabular-nums">
+                          {reg.event
+                            ? `${formatDateTime(reg.event.startDate)} · ${reg.event.location} · Event ${formatLabel(reg.event.status)}`
+                            : 'Event details unavailable'}
+                        </div>
+                        {reg.rejectionReason && (
+                          <div className="text-xs text-[#991B1B]">
+                            NGO Rejection Reason: {reg.rejectionReason}
+                          </div>
+                        )}
+                        {reg.cancellationReason && (
+                          <div className="text-xs text-ink-secondary">
+                            Cancellation Note: {reg.cancellationReason}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-4 shrink-0">
+                        {reg.attendance && (
+                          <div className="text-right text-xs font-mono tabular-nums">
+                            <div className={statusTextTone(reg.attendance.status)}>
+                              Attendance: {formatLabel(reg.attendance.status)} (
+                              {reg.attendance.verificationStatus === 'verified'
+                                ? 'Verified'
+                                : 'Marked · Unverified'}
+                              )
+                            </div>
+                            <div className="text-ink-secondary">
+                              {reg.attendance.hoursServed}{' '}
+                              {reg.attendance.verificationStatus === 'verified'
+                                ? 'verified hrs'
+                                : 'unverified hrs'}{' '}
+                              · {reg.netCreditsEarned} pts
+                            </div>
+                          </div>
+                        )}
+                        {canCancel && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCancelTarget(reg);
+                              setCancelReason('');
+                            }}
+                            className="px-3 py-2 text-xs font-medium text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-lg hover:bg-[#FEE2E2] whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            Cancel Application
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {regPagination && regPagination.totalPages > 1 && (
+              <div className="flex items-center justify-between text-xs text-ink-secondary font-mono tabular-nums">
+                <span>
+                  Page {regPagination.page} of {regPagination.totalPages}
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={regPage <= 1}
+                    onClick={() => setRegPage((p) => Math.max(1, p - 1))}
+                    className="px-3 py-1.5 border border-border-subtle rounded-lg bg-surface disabled:opacity-40 cursor-pointer"
+                  >
+                    Previous
+                  </button>
+                  <button
+                    type="button"
+                    disabled={regPage >= regPagination.totalPages}
+                    onClick={() => setRegPage((p) => p + 1)}
+                    className="px-3 py-1.5 border border-border-subtle rounded-lg bg-surface disabled:opacity-40 cursor-pointer"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* MY TASKS */}
+        {section === 'tasks' && (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h1 className="text-2xl font-semibold text-ink-primary">My Tasks</h1>
+                <p className="text-sm text-ink-secondary mt-1">
+                  Update task execution progress and notify event coordinators upon completion.
+                </p>
+              </div>
+              <div className="flex items-center gap-1 p-1 bg-surface-muted rounded-lg">
+                {(
+                  [
+                    {value: '', label: 'All'},
+                    {value: 'assigned', label: 'Assigned'},
+                    {value: 'in_progress', label: 'In Progress'},
+                    {value: 'completed', label: 'Completed'},
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.label}
+                    type="button"
+                    onClick={() => {
+                      setTaskStatusFilter(tab.value);
+                      setTaskPage(1);
+                    }}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      taskStatusFilter === tab.value
+                        ? 'bg-surface text-ink-primary shadow-sm'
+                        : 'text-ink-secondary hover:text-ink-primary'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {tasksError && (
+              <div className="p-4 rounded-xl border border-[#FECACA] bg-[#FEF2F2] text-sm text-[#991B1B]">
+                {tasksError}
+              </div>
+            )}
+
+            {tasksLoading ? (
+              <div className="h-44 rounded-xl border border-border-subtle bg-surface animate-pulse" />
+            ) : tasks.length === 0 ? (
+              <div className="bg-surface border border-border-subtle rounded-xl p-8 text-center text-sm text-ink-secondary">
+                No tasks found for this filter.
+              </div>
+            ) : (
+              <div className="bg-surface border border-border-subtle rounded-xl divide-y divide-border-subtle">
+                {tasks.map((task) => {
+                  const eventCancelled = task.event?.status === 'cancelled';
+                  const busy = taskUpdatingId === task._id;
+                  return (
+                    <div
+                      key={task._id}
+                      className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                    >
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-ink-secondary">
+                          <span className={`font-semibold ${statusTextTone(task.status)}`}>
+                            {formatLabel(task.status)}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{formatLabel(task.priority)} Priority</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{task.event?.title || 'Event'}</span>
+                          {task.dueDate && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono tabular-nums">
+                                Due {formatDateShort(task.dueDate)}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        <div className="text-base font-semibold text-ink-primary">
+                          {task.title}
+                        </div>
+                        {task.description && (
+                          <p className="text-sm text-ink-secondary">{task.description}</p>
+                        )}
+                        {task.completionNote && (
+                          <p className="text-xs text-ink-secondary">
+                            Completion note: {task.completionNote}
+                          </p>
+                        )}
+                      </div>
+
+                      {!eventCancelled && (
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {task.status === 'assigned' && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleTaskStatusChange(task, 'in_progress')}
+                              className="px-3 py-2 text-xs font-medium bg-surface-muted border border-border-subtle rounded-lg hover:bg-[#EAEAE5] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                            >
+                              Start Task
+                            </button>
+                          )}
+                          {task.status !== 'completed' ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                setTaskCompleteTarget(task);
+                                setCompletionNote(task.completionNote || '');
+                              }}
+                              className="px-3 py-2 text-xs font-medium text-white bg-sage rounded-lg hover:bg-sage-hover whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                            >
+                              Mark Completed
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleTaskStatusChange(task, 'in_progress')}
+                              className="px-3 py-2 text-xs font-medium text-ink-secondary bg-surface-muted border border-border-subtle rounded-lg hover:text-ink-primary whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                            >
+                              Reopen
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {taskPagination && taskPagination.totalPages > 1 && (
+              <div className="flex items-center justify-between text-xs text-ink-secondary font-mono tabular-nums">
+                <span>
+                  Page {taskPagination.page} of {taskPagination.totalPages}
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={taskPage <= 1}
+                    onClick={() => setTaskPage((p) => Math.max(1, p - 1))}
+                    className="px-3 py-1.5 border border-border-subtle rounded-lg bg-surface disabled:opacity-40 cursor-pointer"
+                  >
+                    Previous
+                  </button>
+                  <button
+                    type="button"
+                    disabled={taskPage >= taskPagination.totalPages}
+                    onClick={() => setTaskPage((p) => p + 1)}
+                    className="px-3 py-1.5 border border-border-subtle rounded-lg bg-surface disabled:opacity-40 cursor-pointer"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ATTENDANCE HISTORY */}
+        {section === 'attendance' && (
+          <div className="space-y-6">
+            <div>
+              <h1 className="text-2xl font-semibold text-ink-primary">
+                Attendance & Verified Hours
+              </h1>
+              <p className="text-sm text-ink-secondary mt-1">
+                Credits are awarded once an NGO coordinator verifies your attendance record.
+              </p>
+            </div>
+
+            {attError && (
+              <div className="p-4 rounded-xl border border-[#FECACA] bg-[#FEF2F2] text-sm text-[#991B1B]">
+                {attError}
+              </div>
+            )}
+
+            {attLoading ? (
+              <div className="h-44 rounded-xl border border-border-subtle bg-surface animate-pulse" />
+            ) : attendance.length === 0 ? (
+              <div className="bg-surface border border-border-subtle rounded-xl p-8 text-center text-sm text-ink-secondary">
+                No attendance records have been logged yet.
+              </div>
+            ) : (
+              <div className="bg-surface border border-border-subtle rounded-xl overflow-x-auto">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b border-border-subtle text-xs text-ink-secondary bg-surface-muted/60">
+                      <th className="py-3 px-4 font-medium">Event</th>
+                      <th className="py-3 px-4 font-medium">Status</th>
+                      <th className="py-3 px-4 font-medium">Verification</th>
+                      <th className="py-3 px-4 font-medium text-right">Hours</th>
+                      <th className="py-3 px-4 font-medium text-right">Net Credits</th>
+                      <th className="py-3 px-4 font-medium">Marked</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border-subtle">
+                    {attendance.map((row) => (
+                      <tr key={row._id} className="hover:bg-surface-muted/40">
+                        <td className="py-3 px-4">
+                          <div className="font-medium text-ink-primary">
+                            {row.event?.title || 'Event'}
+                          </div>
+                          {row.verificationNotes && (
+                            <div className="text-xs text-ink-secondary">
+                              {row.verificationNotes}
+                            </div>
+                          )}
+                        </td>
+                        <td className={`py-3 px-4 font-medium ${statusTextTone(row.status)}`}>
+                          {formatLabel(row.status)}
+                        </td>
+                        <td
+                          className={`py-3 px-4 font-medium ${statusTextTone(
+                            row.verificationStatus
+                          )}`}
+                        >
+                          {formatLabel(row.verificationStatus)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums">
+                          <span>{row.hoursServed}</span>
+                          {row.status === 'present' &&
+                            row.verificationStatus !== 'verified' && (
+                              <span className="block text-[10px] font-sans text-[#92400E]">
+                                Unverified
+                              </span>
+                            )}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums text-sage font-medium">
+                          {row.netCreditsEarned}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-ink-secondary font-mono tabular-nums whitespace-nowrap">
+                          {formatDateShort(row.markedAt)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {attPagination && attPagination.totalPages > 1 && (
+              <div className="flex items-center justify-between text-xs text-ink-secondary font-mono tabular-nums">
+                <span>
+                  Page {attPagination.page} of {attPagination.totalPages}
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={attPage <= 1}
+                    onClick={() => setAttPage((p) => Math.max(1, p - 1))}
+                    className="px-3 py-1.5 border border-border-subtle rounded-lg bg-surface disabled:opacity-40 cursor-pointer"
+                  >
+                    Previous
+                  </button>
+                  <button
+                    type="button"
+                    disabled={attPage >= attPagination.totalPages}
+                    onClick={() => setAttPage((p) => p + 1)}
+                    className="px-3 py-1.5 border border-border-subtle rounded-lg bg-surface disabled:opacity-40 cursor-pointer"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* CREDITS & LEDGER */}
+        {section === 'credits' && (
+          <div className="space-y-6">
+            <div>
+              <h1 className="text-2xl font-semibold text-ink-primary">
+                Credits & Transaction Ledger
+              </h1>
+              <p className="text-sm text-ink-secondary mt-1">
+                Append-only volunteer credit ledger reconciled directly with verified event attendance.
+              </p>
+            </div>
+
+            {creditsError && (
+              <div className="p-4 rounded-xl border border-[#FECACA] bg-[#FEF2F2] text-sm text-[#991B1B]">
+                {creditsError}
+              </div>
+            )}
+
+            {creditsLoading ? (
+              <div className="h-44 rounded-xl border border-border-subtle bg-surface animate-pulse" />
+            ) : creditsData ? (
+              <>
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="bg-surface border border-border-subtle rounded-xl p-5">
+                    <div className="text-xs text-ink-secondary">Current Balance</div>
+                    <div className="text-2xl font-semibold font-mono tabular-nums text-sage mt-1">
+                      {creditsData.summary.totalCredits}
+                    </div>
+                  </div>
+                  <div className="bg-surface border border-border-subtle rounded-xl p-5">
+                    <div className="text-xs text-ink-secondary">Total Earned</div>
+                    <div className="text-2xl font-semibold font-mono tabular-nums text-ink-primary mt-1">
+                      {creditsData.summary.totalEarned +
+                        creditsData.summary.totalBonus +
+                        creditsData.summary.totalAdjustment}
+                    </div>
+                  </div>
+                  <div className="bg-surface border border-border-subtle rounded-xl p-5">
+                    <div className="text-xs text-ink-secondary">Reversed Credits</div>
+                    <div className="text-2xl font-semibold font-mono tabular-nums text-[#991B1B] mt-1">
+                      {creditsData.summary.totalReversed}
+                    </div>
+                  </div>
+                  <div className="bg-surface border border-border-subtle rounded-xl p-5">
+                    <div className="text-xs text-ink-secondary">Ledger Entries</div>
+                    <div className="text-2xl font-semibold font-mono tabular-nums text-ink-primary mt-1">
+                      {creditsData.summary.transactionCount}
+                    </div>
+                  </div>
+                </div>
+
+                {creditsData.transactions.length === 0 ? (
+                  <div className="bg-surface border border-border-subtle rounded-xl p-8 text-center text-sm text-ink-secondary">
+                    No credit transactions recorded yet. Complete verified volunteer hours to earn credits.
+                  </div>
+                ) : (
+                  <div className="bg-surface border border-border-subtle rounded-xl overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-sm">
+                      <thead>
+                        <tr className="border-b border-border-subtle text-xs text-ink-secondary bg-surface-muted/60">
+                          <th className="py-3 px-4 font-medium">Date</th>
+                          <th className="py-3 px-4 font-medium">Event</th>
+                          <th className="py-3 px-4 font-medium">Type</th>
+                          <th className="py-3 px-4 font-medium">Rule & Reason</th>
+                          <th className="py-3 px-4 font-medium text-right">Credits</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border-subtle">
+                        {creditsData.transactions.map((tx) => (
+                          <tr key={tx._id} className="hover:bg-surface-muted/40">
+                            <td className="py-3 px-4 text-xs text-ink-secondary font-mono tabular-nums whitespace-nowrap">
+                              {formatDateShort(tx.createdAt)}
+                            </td>
+                            <td className="py-3 px-4 font-medium text-ink-primary">
+                              {tx.event?.title || 'Event'}
+                            </td>
+                            <td
+                              className={`py-3 px-4 font-medium ${statusTextTone(tx.type)}`}
+                            >
+                              {formatLabel(tx.type)}
+                            </td>
+                            <td className="py-3 px-4 text-xs text-ink-secondary">
+                              <div className="text-ink-primary">{tx.reason}</div>
+                              <div className="font-mono mt-0.5">{tx.ruleApplied}</div>
+                            </td>
+                            <td
+                              className={`py-3 px-4 text-right font-mono tabular-nums font-semibold ${
+                                tx.credits >= 0 ? 'text-[#166534]' : 'text-[#991B1B]'
+                              }`}
+                            >
+                              {tx.credits > 0 ? `+${tx.credits}` : tx.credits}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {creditsData.pagination.totalPages > 1 && (
+                  <div className="flex items-center justify-between text-xs text-ink-secondary font-mono tabular-nums">
+                    <span>
+                      Page {creditsData.pagination.page} of{' '}
+                      {creditsData.pagination.totalPages}
+                    </span>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={creditsPage <= 1}
+                        onClick={() => setCreditsPage((p) => Math.max(1, p - 1))}
+                        className="px-3 py-1.5 border border-border-subtle rounded-lg bg-surface disabled:opacity-40 cursor-pointer"
+                      >
+                        Previous
+                      </button>
+                      <button
+                        type="button"
+                        disabled={creditsPage >= creditsData.pagination.totalPages}
+                        onClick={() => setCreditsPage((p) => p + 1)}
+                        className="px-3 py-1.5 border border-border-subtle rounded-lg bg-surface disabled:opacity-40 cursor-pointer"
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : null}
+          </div>
+        )}
+
+        {/* MY CERTIFICATES */}
+        {section === 'certificates' && (
+          <StudentCertificatesSection
+            token={token}
+            onVerifyCertificate={onVerifyCertificate}
+            onSessionExpired={() => void refreshSession()}
+          />
+        )}
+
+        {/* EDIT PROFILE */}
+        {section === 'profile' && (
+          <div className="space-y-6 max-w-2xl">
+            <div>
+              <h1 className="text-2xl font-semibold text-ink-primary">
+                Edit Student Profile
+              </h1>
+              <p className="text-sm text-ink-secondary mt-1">
+                Keep your contact details, academic year, and volunteer skills current for NGO coordinators.
+              </p>
+            </div>
+
+            {profile && (
+              <form
+                onSubmit={(e) => void handleSaveProfile(e)}
+                className="bg-surface border border-border-subtle rounded-xl p-6 space-y-5"
+              >
+                <div className="pb-4 border-b border-border-subtle grid sm:grid-cols-2 gap-4 text-xs">
+                  <div>
+                    <div className="text-ink-secondary">Verified Full Name</div>
+                    <div className="text-sm font-medium text-ink-primary mt-0.5">
+                      {profile.fullName}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-ink-secondary">Institution & Roll No.</div>
+                    <div className="text-sm font-medium text-ink-primary mt-0.5">
+                      {profile.institution} ({profile.studentRollNumber})
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <div>
+                    <label
+                      htmlFor="sp-phone"
+                      className="block text-xs font-medium text-ink-primary mb-1"
+                    >
+                      Phone Number
+                    </label>
+                    <input
+                      id="sp-phone"
+                      type="text"
+                      required
+                      value={editPhone}
+                      onChange={(e) => setEditPhone(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="sp-year"
+                      className="block text-xs font-medium text-ink-primary mb-1"
+                    >
+                      Year of Study
+                    </label>
+                    <input
+                      id="sp-year"
+                      type="text"
+                      required
+                      value={editYear}
+                      onChange={(e) => setEditYear(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="sp-dept"
+                    className="block text-xs font-medium text-ink-primary mb-1"
+                  >
+                    Department / Program
+                  </label>
+                  <input
+                    id="sp-dept"
+                    type="text"
+                    required
+                    value={editDepartment}
+                    onChange={(e) => setEditDepartment(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="sp-skills"
+                    className="block text-xs font-medium text-ink-primary mb-1"
+                  >
+                    Skills (comma-separated, up to 20)
+                  </label>
+                  <input
+                    id="sp-skills"
+                    type="text"
+                    value={editSkills}
+                    onChange={(e) => setEditSkills(e.target.value)}
+                    placeholder="First Aid, Teaching, Data Entry, Logistics"
+                    className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="sp-bio"
+                    className="block text-xs font-medium text-ink-primary mb-1"
+                  >
+                    Volunteer Bio (max 600 characters)
+                  </label>
+                  <textarea
+                    id="sp-bio"
+                    rows={4}
+                    maxLength={600}
+                    value={editBio}
+                    onChange={(e) => setEditBio(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
+                  />
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={profileSaving}
+                    className="px-5 py-2.5 text-sm font-medium text-white bg-sage rounded-lg hover:bg-sage-hover transition-colors disabled:opacity-50 cursor-pointer"
+                  >
+                    {profileSaving ? 'Saving...' : 'Save Changes'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* EVENT DETAIL & REGISTRATION MODAL */}
+      {(detailEvent || detailLoading) && (
+        <div
+          className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Event details"
+        >
+          <div className="bg-surface border border-border-subtle rounded-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-5">
+            {detailLoading || !detailEvent ? (
+              <div className="h-40 animate-pulse bg-surface-muted rounded-lg" />
+            ) : (
+              <>
+                <div className="flex items-start justify-between gap-4 pb-4 border-b border-border-subtle">
+                  <div>
+                    <div className="text-xs text-ink-secondary">
+                      {detailEvent.category} ·{' '}
+                      {detailEvent.ngo?.organizationName || 'Verified NGO'}
+                    </div>
+                    <h2 className="text-xl font-semibold text-ink-primary mt-1">
+                      {detailEvent.title}
+                    </h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDetailEvent(null)}
+                    aria-label="Close modal"
+                    className="p-1.5 text-ink-secondary hover:text-ink-primary cursor-pointer"
+                  >
+                    <XCircle className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <p className="text-sm text-ink-primary whitespace-pre-line">
+                  {detailEvent.description}
+                </p>
+
+                {detailEvent.ngo?.missionStatement && (
+                  <div className="p-4 bg-surface-muted rounded-lg text-xs text-ink-secondary space-y-1">
+                    <div className="font-medium text-ink-primary">
+                      About {detailEvent.ngo.organizationName}
+                    </div>
+                    <p>{detailEvent.ngo.missionStatement}</p>
+                  </div>
+                )}
+
+                <div className="grid sm:grid-cols-2 gap-3 text-xs font-mono tabular-nums bg-canvas border border-border-subtle rounded-lg p-4">
+                  <div>
+                    <span className="text-ink-secondary">Starts: </span>
+                    <span className="text-ink-primary">
+                      {formatDateTime(detailEvent.startDate)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-ink-secondary">Ends: </span>
+                    <span className="text-ink-primary">
+                      {formatDateTime(detailEvent.endDate)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-ink-secondary">Deadline: </span>
+                    <span className="text-ink-primary">
+                      {formatDateTime(detailEvent.registrationDeadline)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-ink-secondary">Capacity: </span>
+                    <span className="text-ink-primary">
+                      {detailEvent.registeredCount}/{detailEvent.maxVolunteers} approved (
+                      {detailEvent.spotsRemaining} left)
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-ink-secondary">Location: </span>
+                    <span className="text-ink-primary">
+                      {detailEvent.location} ({detailEvent.isRemote ? 'Remote' : 'On-site'})
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-ink-secondary">Credits: </span>
+                    <span className="text-sage font-medium">
+                      {detailEvent.creditAwardMode === 'per_hour'
+                        ? `${detailEvent.creditsOffered}/hr (max ${detailEvent.maxCreditsPerEvent})`
+                        : `${detailEvent.creditsOffered} flat`}
+                    </span>
+                  </div>
+                </div>
+
+                {detailEvent.requiredSkills.length > 0 && (
+                  <div className="text-xs text-ink-secondary">
+                    <span className="font-medium text-ink-primary">Required skills: </span>
+                    {detailEvent.requiredSkills.join(' · ')}
+                  </div>
+                )}
+
+                {detailEvent.myRegistration && detailEvent.myRegistration.status !== 'cancelled' ? (
+                  <div className="p-4 border border-border-subtle rounded-lg bg-surface-muted text-sm space-y-1">
+                    <div className="font-medium text-ink-primary">
+                      Current Registration Status:{' '}
+                      <span className={statusTextTone(detailEvent.myRegistration.status)}>
+                        {formatLabel(detailEvent.myRegistration.status)}
+                      </span>
+                    </div>
+                    {detailEvent.myRegistration.rejectionReason && (
+                      <div className="text-xs text-[#991B1B]">
+                        Reason: {detailEvent.myRegistration.rejectionReason}
+                      </div>
+                    )}
+                  </div>
+                ) : detailEvent.status !== 'published' ||
+                  detailEvent.spotsRemaining <= 0 ||
+                  new Date(detailEvent.registrationDeadline).getTime() < Date.now() ? (
+                  <div className="p-4 border border-border-subtle rounded-lg bg-surface-muted text-sm text-ink-secondary">
+                    Registrations are closed for this event (
+                    {detailEvent.spotsRemaining <= 0
+                      ? 'capacity reached'
+                      : `status: ${detailEvent.status}`}
+                    ).
+                  </div>
+                ) : (
+                  <form onSubmit={(e) => void handleRegisterForEvent(e)} className="space-y-3">
+                    <div>
+                      <label
+                        htmlFor="reg-note"
+                        className="block text-xs font-medium text-ink-primary mb-1"
+                      >
+                        Motivation / Relevant Experience (optional)
+                      </label>
+                      <textarea
+                        id="reg-note"
+                        rows={3}
+                        maxLength={500}
+                        value={motivationNote}
+                        onChange={(e) => setMotivationNote(e.target.value)}
+                        placeholder="Briefly share why you want to join and any relevant experience."
+                        className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
+                      />
+                    </div>
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setDetailEvent(null)}
+                        className="px-4 py-2 text-xs font-medium text-ink-secondary border border-border-subtle rounded-lg cursor-pointer"
+                      >
+                        Close
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={registering}
+                        className="px-4 py-2 text-xs font-medium text-white bg-sage rounded-lg hover:bg-sage-hover disabled:opacity-50 cursor-pointer"
+                      >
+                        {registering ? 'Submitting...' : 'Submit Application'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* CANCEL REGISTRATION CONFIRMATION DIALOG */}
+      {cancelTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm registration cancellation"
+        >
+          <form
+            onSubmit={(e) => void handleCancelRegistration(e)}
+            className="bg-surface border border-border-subtle rounded-xl max-w-md w-full p-6 space-y-4"
+          >
+            <h2 className="text-lg font-semibold text-ink-primary">
+              Cancel Registration
+            </h2>
+            <p className="text-sm text-ink-secondary">
+              Withdraw your application for{' '}
+              <span className="font-medium text-ink-primary">
+                {cancelTarget.event?.title || 'this event'}
+              </span>
+              ?{' '}
+              {cancelTarget.status === 'approved'
+                ? 'Your approved volunteer seat will be released immediately.'
+                : ''}
+            </p>
+            <div>
+              <label
+                htmlFor="stu-cancel-reason"
+                className="block text-xs font-medium text-ink-primary mb-1"
+              >
+                Cancellation Reason (optional)
+              </label>
+              <textarea
+                id="stu-cancel-reason"
+                rows={3}
+                maxLength={500}
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                placeholder="Schedule conflict or personal reason..."
+                className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCancelTarget(null)}
+                className="px-4 py-2 text-xs font-medium border border-border-subtle rounded-lg cursor-pointer"
+              >
+                Keep Registration
+              </button>
+              <button
+                type="submit"
+                disabled={cancelling}
+                className="px-4 py-2 text-xs font-medium text-white bg-[#991B1B] rounded-lg hover:bg-[#7F1D1D] disabled:opacity-50 cursor-pointer"
+              >
+                {cancelling ? 'Cancelling...' : 'Confirm Cancel'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* COMPLETE TASK DIALOG */}
+      {taskCompleteTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Complete task"
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleTaskStatusChange(
+                taskCompleteTarget,
+                'completed',
+                completionNote.trim()
+              );
+            }}
+            className="bg-surface border border-border-subtle rounded-xl max-w-md w-full p-6 space-y-4"
+          >
+            <h2 className="text-lg font-semibold text-ink-primary">
+              Complete Task
+            </h2>
+            <p className="text-sm text-ink-secondary">
+              Mark <span className="font-medium text-ink-primary">{taskCompleteTarget.title}</span> as completed and notify the organizing NGO.
+            </p>
+            <div>
+              <label
+                htmlFor="task-complete-note"
+                className="block text-xs font-medium text-ink-primary mb-1"
+              >
+                Completion Note (optional)
+              </label>
+              <textarea
+                id="task-complete-note"
+                rows={3}
+                maxLength={500}
+                value={completionNote}
+                onChange={(e) => setCompletionNote(e.target.value)}
+                placeholder="Summary of work completed..."
+                className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setTaskCompleteTarget(null)}
+                className="px-4 py-2 text-xs font-medium border border-border-subtle rounded-lg cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={taskUpdatingId === taskCompleteTarget._id}
+                className="px-4 py-2 text-xs font-medium text-white bg-sage rounded-lg hover:bg-sage-hover disabled:opacity-50 cursor-pointer"
+              >
+                {taskUpdatingId === taskCompleteTarget._id ? 'Saving...' : 'Mark Completed'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,6 @@
+{
+  "name": "VOLUNTEERLY",
+  "description": "Volunteer and Community Activity Management Platform connecting verified Student Volunteers, NGO Organizers, and Administrators.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

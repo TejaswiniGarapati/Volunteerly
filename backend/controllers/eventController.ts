@@ -1,0 +1,2077 @@
+import type {Response} from 'express';
+import mongoose from 'mongoose';
+import type {AuthenticatedRequest} from '../middleware/auth.ts';
+import {Attendance, type AttendanceStatus} from '../models/Attendance.ts';
+import {AuditLog} from '../models/AuditLog.ts';
+import {Certificate} from '../models/Certificate.ts';
+import {CreditTransaction} from '../models/CreditTransaction.ts';
+import {Event, type CreditAwardMode, type EventStatus, type IEvent} from '../models/Event.ts';
+import {NgoProfile} from '../models/NgoProfile.ts';
+import {Notification} from '../models/Notification.ts';
+import {
+  Registration,
+  type IRegistration,
+  type RegistrationStatus,
+} from '../models/Registration.ts';
+import {StudentProfile} from '../models/StudentProfile.ts';
+import {Task, type TaskPriority, type TaskStatus} from '../models/Task.ts';
+import {User} from '../models/User.ts';
+import {revokeCertificate} from '../services/certificateService.ts';
+import {
+  issueCreditsForVerifiedAttendance,
+  reverseCreditsForAttendance,
+} from '../services/creditService.ts';
+import {roundCredits} from '../utils/creditCalculator.ts';
+import {
+  ACTIVE_REGISTRATION_STATUSES,
+  APPROVED_REGISTRATION_STATUSES,
+  assertValidEventTransition,
+  isApprovedRegistrationStatus,
+  normalizeRegistrationStatus,
+  validateEventCoreRules,
+  validateRegistrationTransition,
+} from '../utils/eventLifecycle.ts';
+import {assertPlainString, optionalPlainString} from '../utils/sanitize.ts';
+import {runOptionalTransaction} from '../utils/transaction.ts';
+
+function parsePagination(query: Record<string, unknown>): {
+  page: number;
+  limit: number;
+  skip: number;
+} {
+  const rawPage = Number.parseInt(String(query.page ?? '1'), 10);
+  const rawLimit = Number.parseInt(String(query.limit ?? '20'), 10);
+  const page = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
+  const limit =
+    Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 50) : 20;
+  return {page, limit, skip: (page - 1) * limit};
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function normalizeSkillsInput(raw: unknown): string[] {
+  if (raw === undefined || raw === null) return [];
+  const items = Array.isArray(raw)
+    ? raw.map((item) => {
+        if (typeof item !== 'string') {
+          const err = new Error('Each required skill must be a string.') as Error & {
+            statusCode?: number;
+          };
+          err.statusCode = 400;
+          throw err;
+        }
+        return item.trim();
+      })
+    : typeof raw === 'string'
+      ? raw.split(',').map((s) => s.trim())
+      : (() => {
+          const err = new Error(
+            'requiredSkills must be a string array or comma-separated text.'
+          ) as Error & {statusCode?: number};
+          err.statusCode = 400;
+          throw err;
+        })();
+
+  const seen = new Set<string>();
+  const clean: string[] = [];
+  for (const s of items) {
+    if (!s) continue;
+    if (s.length > 50) {
+      const err = new Error('Skill name cannot exceed 50 characters.') as Error & {
+        statusCode?: number;
+      };
+      err.statusCode = 400;
+      throw err;
+    }
+    const lower = s.toLowerCase();
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      clean.push(s);
+    }
+    if (clean.length >= 20) break;
+  }
+  return clean;
+}
+
+function parseDateInput(value: unknown, fieldName: string): Date {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return value;
+  const str = assertPlainString(value, fieldName);
+  const parsed = new Date(str);
+  if (Number.isNaN(parsed.getTime())) {
+    const err = new Error(`${fieldName} must be a valid ISO date.`) as Error & {
+      statusCode?: number;
+    };
+    err.statusCode = 400;
+    throw err;
+  }
+  return parsed;
+}
+
+const ALLOWED_TASK_PRIORITIES = new Set<TaskPriority>(['low', 'medium', 'high']);
+const ALLOWED_TASK_STATUSES = new Set<TaskStatus>([
+  'assigned',
+  'in_progress',
+  'completed',
+]);
+const ALLOWED_ATTENDANCE_STATUSES = new Set<AttendanceStatus>([
+  'present',
+  'absent',
+  'excused',
+]);
+
+async function loadOwnedEvent(
+  eventId: string,
+  ngoUserId: mongoose.Types.ObjectId
+) {
+  if (!mongoose.isValidObjectId(eventId)) {
+    const err = new Error('Invalid event ID.') as Error & {statusCode?: number};
+    err.statusCode = 400;
+    throw err;
+  }
+  const event = await Event.findById(eventId);
+  if (!event) {
+    const err = new Error('Event not found.') as Error & {statusCode?: number};
+    err.statusCode = 404;
+    throw err;
+  }
+  if (String(event.ngoUserId) !== String(ngoUserId)) {
+    const err = new Error(
+      'Forbidden: you do not own this event.'
+    ) as Error & {statusCode?: number};
+    err.statusCode = 403;
+    throw err;
+  }
+  return event;
+}
+
+// ============================================================================
+// Authenticated Event Discovery & Student Registration (/api/events)
+// ============================================================================
+
+export async function discoverEvents(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const {page, limit, skip} = parsePagination(req.query as Record<string, unknown>);
+  const q = optionalPlainString(req.query.q);
+  const category = optionalPlainString(req.query.category);
+  const location = optionalPlainString(req.query.location);
+  const isRemoteRaw = optionalPlainString(req.query.isRemote);
+  const skill = optionalPlainString(req.query.skill);
+  const creditAwardMode = optionalPlainString(req.query.creditAwardMode);
+  const dateFrom = optionalPlainString(req.query.dateFrom);
+  const dateTo = optionalPlainString(req.query.dateTo);
+  const openOnly = optionalPlainString(req.query.openOnly) === 'true';
+  const statusParam = optionalPlainString(req.query.status);
+  const sortParam = optionalPlainString(req.query.sort) || 'startDate';
+
+  const filter: Record<string, unknown> = {};
+
+  if (statusParam) {
+    if (!['published', 'ongoing', 'completed'].includes(statusParam)) {
+      res.status(400).json({
+        success: false,
+        error: 'Discovery status filter must be published, ongoing, or completed.',
+      });
+      return;
+    }
+    filter.status = statusParam;
+  } else {
+    filter.status = {$in: ['published', 'ongoing']};
+  }
+
+  if (q) {
+    const regex = new RegExp(escapeRegex(q), 'i');
+    filter.$or = [
+      {title: regex},
+      {description: regex},
+      {category: regex},
+      {location: regex},
+    ];
+  }
+  if (category) {
+    filter.category = new RegExp(`^${escapeRegex(category)}$`, 'i');
+  }
+  if (location) {
+    filter.location = new RegExp(escapeRegex(location), 'i');
+  }
+  if (isRemoteRaw === 'true' || isRemoteRaw === 'false') {
+    filter.isRemote = isRemoteRaw === 'true';
+  }
+  if (skill) {
+    filter.requiredSkills = new RegExp(escapeRegex(skill), 'i');
+  }
+  if (creditAwardMode) {
+    if (creditAwardMode !== 'per_event' && creditAwardMode !== 'per_hour') {
+      res.status(400).json({
+        success: false,
+        error: 'creditAwardMode must be per_event or per_hour.',
+      });
+      return;
+    }
+    filter.creditAwardMode = creditAwardMode;
+  }
+
+  const startDateRange: Record<string, Date> = {};
+  if (dateFrom) {
+    const d = new Date(dateFrom);
+    if (Number.isNaN(d.getTime())) {
+      res.status(400).json({success: false, error: 'Invalid dateFrom parameter.'});
+      return;
+    }
+    startDateRange.$gte = d;
+  }
+  if (dateTo) {
+    const d = new Date(dateTo);
+    if (Number.isNaN(d.getTime())) {
+      res.status(400).json({success: false, error: 'Invalid dateTo parameter.'});
+      return;
+    }
+    startDateRange.$lte = d;
+  }
+  if (Object.keys(startDateRange).length > 0) {
+    filter.startDate = startDateRange;
+  }
+
+  if (openOnly) {
+    filter.registrationDeadline = {$gte: new Date()};
+    filter.$expr = {$lt: ['$registeredCount', '$maxVolunteers']};
+  }
+
+  const sortSpec: Record<string, 1 | -1> =
+    sortParam === 'credits'
+      ? {creditsOffered: -1, startDate: 1}
+      : sortParam === 'newest'
+        ? {createdAt: -1}
+        : {startDate: 1};
+
+  const [total, events] = await Promise.all([
+    Event.countDocuments(filter),
+    Event.find(filter).sort(sortSpec).skip(skip).limit(limit).lean(),
+  ]);
+
+  const ngoIds = [...new Set(events.map((e) => String(e.ngoUserId)))];
+  const eventIds = events.map((e) => e._id);
+
+  const [ngoProfiles, myRegistrations] = await Promise.all([
+    ngoIds.length > 0
+      ? NgoProfile.find({userId: {$in: ngoIds}})
+          .select('userId organizationName organizationType city state website')
+          .lean()
+      : [],
+    req.authUser?.role === 'student' && eventIds.length > 0
+      ? Registration.find({
+          studentUserId: req.authUser._id,
+          eventId: {$in: eventIds},
+        }).lean()
+      : [],
+  ]);
+
+  const ngoMap = new Map(ngoProfiles.map((n) => [String(n.userId), n]));
+  const regMap = new Map(myRegistrations.map((r) => [String(r.eventId), r]));
+
+  const items = events.map((ev) => {
+    const ngo = ngoMap.get(String(ev.ngoUserId)) || null;
+    const myReg = regMap.get(String(ev._id)) || null;
+    return {
+      ...ev,
+      spotsRemaining: Math.max(0, ev.maxVolunteers - ev.registeredCount),
+      ngo: ngo
+        ? {
+            organizationName: ngo.organizationName,
+            organizationType: ngo.organizationType,
+            city: ngo.city,
+            state: ngo.state,
+            website: ngo.website,
+          }
+        : null,
+      myRegistration: myReg
+        ? {
+            _id: myReg._id,
+            status: normalizeRegistrationStatus(String(myReg.status)),
+            registeredAt: myReg.registeredAt,
+          }
+        : null,
+    };
+  });
+
+  res.status(200).json({
+    success: true,
+    events: items,
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    },
+  });
+}
+
+export async function getPublishedEventDetail(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const {eventId} = req.params;
+  if (!mongoose.isValidObjectId(eventId)) {
+    res.status(400).json({success: false, error: 'Invalid event ID.'});
+    return;
+  }
+
+  const event = await Event.findById(eventId).lean();
+  if (!event || event.status === 'draft') {
+    res.status(404).json({success: false, error: 'Event not found.'});
+    return;
+  }
+
+  const [ngo, myReg] = await Promise.all([
+    NgoProfile.findOne({userId: event.ngoUserId})
+      .select('userId organizationName organizationType city state website missionStatement')
+      .lean(),
+    req.authUser?.role === 'student'
+      ? Registration.findOne({
+          eventId: event._id,
+          studentUserId: req.authUser._id,
+        }).lean()
+      : null,
+  ]);
+
+  res.status(200).json({
+    success: true,
+    event: {
+      ...event,
+      spotsRemaining: Math.max(0, event.maxVolunteers - event.registeredCount),
+      ngo: ngo
+        ? {
+            organizationName: ngo.organizationName,
+            organizationType: ngo.organizationType,
+            city: ngo.city,
+            state: ngo.state,
+            website: ngo.website,
+            missionStatement: ngo.missionStatement,
+          }
+        : null,
+      myRegistration: myReg
+        ? {
+            _id: myReg._id,
+            status: normalizeRegistrationStatus(String(myReg.status)),
+            motivationNote: myReg.motivationNote,
+            registeredAt: myReg.registeredAt,
+            rejectionReason: myReg.rejectionReason || '',
+          }
+        : null,
+    },
+  });
+}
+
+export async function registerForEvent(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const studentUser = req.authUser!;
+  const {eventId} = req.params;
+
+  if (!mongoose.isValidObjectId(eventId)) {
+    res.status(400).json({success: false, error: 'Invalid event ID.'});
+    return;
+  }
+
+  const event = await Event.findById(eventId);
+  if (!event) {
+    res.status(404).json({success: false, error: 'Event not found.'});
+    return;
+  }
+
+  if (event.status !== 'published') {
+    res.status(400).json({
+      success: false,
+      error: `Registrations are only accepted for published events (current status: '${event.status}').`,
+    });
+    return;
+  }
+
+  const now = new Date();
+  if (now.getTime() > new Date(event.registrationDeadline).getTime()) {
+    res.status(400).json({
+      success: false,
+      error: 'The registration deadline for this event has passed.',
+    });
+    return;
+  }
+
+  if (now.getTime() >= new Date(event.endDate).getTime()) {
+    res.status(400).json({
+      success: false,
+      error: 'Cannot register for an event that has already ended.',
+    });
+    return;
+  }
+
+  if (event.registeredCount >= event.maxVolunteers) {
+    res.status(409).json({
+      success: false,
+      error: 'This event has reached maximum approved volunteer capacity.',
+    });
+    return;
+  }
+
+  const motivationNote = optionalPlainString(req.body?.motivationNote);
+  if (motivationNote.length > 500) {
+    res.status(400).json({
+      success: false,
+      error: 'Motivation note cannot exceed 500 characters.',
+    });
+    return;
+  }
+
+  const existing = await Registration.findOne({
+    eventId: event._id,
+    studentUserId: studentUser._id,
+  });
+
+  let registration;
+
+  if (existing) {
+    const existingStatus = String(existing.status);
+    if ((ACTIVE_REGISTRATION_STATUSES as readonly string[]).includes(existingStatus)) {
+      res.status(409).json({
+        success: false,
+        error: `You already have an active registration (status: '${normalizeRegistrationStatus(
+          existingStatus
+        )}') for this event.`,
+      });
+      return;
+    }
+
+    if (existingStatus === 'rejected') {
+      res.status(403).json({
+        success: false,
+        error: 'Your registration for this event was rejected by the organizing NGO.',
+      });
+      return;
+    }
+
+    // Re-applying after previous cancellation
+    existing.status = 'pending';
+    existing.motivationNote = motivationNote;
+    existing.registeredAt = now;
+    existing.cancelledAt = null;
+    existing.cancellationReason = '';
+    await existing.validate();
+    await existing.save();
+    registration = existing;
+  } else {
+    try {
+      registration = await Registration.create({
+        eventId: event._id,
+        studentUserId: studentUser._id,
+        status: 'pending',
+        motivationNote,
+        registeredAt: now,
+      });
+    } catch (err: unknown) {
+      const mongoErr = err as {code?: number};
+      if (mongoErr?.code === 11000) {
+        res.status(409).json({
+          success: false,
+          error: 'Duplicate event registration detected.',
+        });
+        return;
+      }
+      throw err;
+    }
+  }
+
+  // Pending registrations intentionally do NOT increment Event.registeredCount.
+  await AuditLog.create({
+    actorUserId: studentUser._id,
+    actorRole: 'student',
+    action: 'EVENT_REGISTRATION_SUBMITTED',
+    targetUserId: event.ngoUserId,
+    details: {
+      registrationId: String(registration._id),
+      eventId: String(event._id),
+      status: 'pending',
+    },
+    ipAddress: req.ip || '',
+  });
+
+  await Notification.create({
+    recipientUserId: event.ngoUserId,
+    title: `New Volunteer Application (${event.title})`,
+    message: `A student volunteer applied to join '${event.title}'. Review and approve or reject in your event roster.`,
+    type: 'event',
+    relatedEntityId: String(registration._id),
+  });
+
+  res.status(201).json({
+    success: true,
+    message: 'Registration submitted and pending NGO approval.',
+    registration,
+  });
+}
+
+// ============================================================================
+// NGO Event Management (/api/ngo/events)
+// ============================================================================
+
+export async function createNgoEvent(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const ngoUser = req.authUser!;
+  const body = (req.body || {}) as Record<string, unknown>;
+
+  const title = assertPlainString(body.title, 'Event title');
+  const description = assertPlainString(body.description, 'Event description');
+  const category = assertPlainString(body.category, 'Event category');
+  const location = assertPlainString(body.location, 'Event location');
+  const isRemote = Boolean(body.isRemote === true || body.isRemote === 'true');
+
+  const startDate = parseDateInput(body.startDate, 'Start date');
+  const endDate = parseDateInput(body.endDate, 'End date');
+  const registrationDeadline = parseDateInput(
+    body.registrationDeadline,
+    'Registration deadline'
+  );
+
+  const maxVolunteers = Number(body.maxVolunteers);
+  const creditAwardMode = (optionalPlainString(body.creditAwardMode) ||
+    'per_event') as CreditAwardMode;
+  if (creditAwardMode !== 'per_event' && creditAwardMode !== 'per_hour') {
+    res.status(400).json({
+      success: false,
+      error: 'creditAwardMode must be per_event or per_hour.',
+    });
+    return;
+  }
+
+  const creditsOffered = Number(body.creditsOffered);
+  const maxCreditsPerEvent =
+    body.maxCreditsPerEvent !== undefined
+      ? Number(body.maxCreditsPerEvent)
+      : creditsOffered;
+
+  const requestedStatus = (optionalPlainString(body.status) || 'published') as EventStatus;
+  if (requestedStatus !== 'draft' && requestedStatus !== 'published') {
+    res.status(400).json({
+      success: false,
+      error: "Initial event status must be 'draft' or 'published'.",
+    });
+    return;
+  }
+
+  const ruleCheck = validateEventCoreRules({
+    startDate,
+    endDate,
+    registrationDeadline,
+    maxVolunteers,
+    registeredCount: 0,
+    creditAwardMode,
+    creditsOffered,
+    maxCreditsPerEvent,
+  });
+  if (!ruleCheck.valid) {
+    res.status(400).json({success: false, error: ruleCheck.error});
+    return;
+  }
+
+  const requiredSkills = normalizeSkillsInput(body.requiredSkills);
+
+  const event = await Event.create({
+    ngoUserId: ngoUser._id,
+    title,
+    description,
+    category,
+    location,
+    isRemote,
+    startDate,
+    endDate,
+    registrationDeadline,
+    maxVolunteers,
+    registeredCount: 0,
+    creditAwardMode,
+    creditsOffered,
+    maxCreditsPerEvent,
+    requiredSkills,
+    status: requestedStatus,
+    publishedAt: requestedStatus === 'published' ? new Date() : null,
+  });
+
+  await AuditLog.create({
+    actorUserId: ngoUser._id,
+    actorRole: 'ngo',
+    action: 'EVENT_CREATED',
+    targetUserId: ngoUser._id,
+    details: {
+      eventId: String(event._id),
+      title: event.title,
+      status: event.status,
+      creditAwardMode: event.creditAwardMode,
+      creditsOffered: event.creditsOffered,
+      maxCreditsPerEvent: event.maxCreditsPerEvent,
+    },
+    ipAddress: req.ip || '',
+  });
+
+  res.status(201).json({
+    success: true,
+    message: `Event '${event.title}' created (${event.status}).`,
+    event,
+  });
+}
+
+export async function listNgoEvents(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const ngoUser = req.authUser!;
+  const {page, limit, skip} = parsePagination(req.query as Record<string, unknown>);
+  const statusParam = optionalPlainString(req.query.status);
+
+  const filter: Record<string, unknown> = {ngoUserId: ngoUser._id};
+  if (statusParam) {
+    if (
+      !['draft', 'published', 'ongoing', 'completed', 'cancelled'].includes(statusParam)
+    ) {
+      res.status(400).json({success: false, error: 'Invalid event status filter.'});
+      return;
+    }
+    filter.status = statusParam;
+  }
+
+  const [total, events] = await Promise.all([
+    Event.countDocuments(filter),
+    Event.find(filter)
+      .sort({startDate: -1, createdAt: -1})
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+  ]);
+
+  const eventIds = events.map((e) => e._id);
+  const registrations =
+    eventIds.length > 0
+      ? await Registration.find({eventId: {$in: eventIds}})
+          .select('eventId status')
+          .lean()
+      : [];
+
+  const countsByEvent = new Map<string, {pending: number; approved: number}>();
+  for (const r of registrations) {
+    const key = String(r.eventId);
+    const current = countsByEvent.get(key) || {pending: 0, approved: 0};
+    if (r.status === 'pending') current.pending++;
+    else if (isApprovedRegistrationStatus(String(r.status))) current.approved++;
+    countsByEvent.set(key, current);
+  }
+
+  const items = events.map((ev) => {
+    const counts = countsByEvent.get(String(ev._id)) || {pending: 0, approved: 0};
+    return {
+      ...ev,
+      pendingCount: counts.pending,
+      approvedCount: ev.registeredCount,
+    };
+  });
+
+  res.status(200).json({
+    success: true,
+    events: items,
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    },
+  });
+}
+
+export async function getNgoEventDetail(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const event = await loadOwnedEvent(req.params.eventId, req.authUser!._id);
+
+  const [pendingCount, approvedCount, taskCount, attendanceCount] = await Promise.all([
+    Registration.countDocuments({eventId: event._id, status: 'pending'}),
+    Registration.countDocuments({
+      eventId: event._id,
+      status: {$in: [...APPROVED_REGISTRATION_STATUSES] as unknown as RegistrationStatus[]},
+    }),
+    Task.countDocuments({eventId: event._id}),
+    Attendance.countDocuments({eventId: event._id}),
+  ]);
+
+  res.status(200).json({
+    success: true,
+    event,
+    stats: {
+      pendingCount,
+      approvedCount,
+      taskCount,
+      attendanceCount,
+    },
+  });
+}
+
+export async function updateNgoEvent(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const ngoUser = req.authUser!;
+  const event = await loadOwnedEvent(req.params.eventId, ngoUser._id);
+
+  if (event.status === 'completed' || event.status === 'cancelled') {
+    res.status(400).json({
+      success: false,
+      error: `Cannot edit an event in '${event.status}' status.`,
+    });
+    return;
+  }
+
+  const body = (req.body || {}) as Record<string, unknown>;
+  const creditRuleFieldTouched =
+    'creditAwardMode' in body ||
+    'creditsOffered' in body ||
+    'maxCreditsPerEvent' in body;
+
+  if (creditRuleFieldTouched) {
+    const hasIssuedCredits = await CreditTransaction.exists({eventId: event._id});
+    if (hasIssuedCredits) {
+      res.status(409).json({
+        success: false,
+        error:
+          'Cannot modify credit award mode or credit caps after credits have been issued for this event.',
+      });
+      return;
+    }
+  }
+
+  if ('title' in body) event.title = assertPlainString(body.title, 'Event title');
+  if ('description' in body) {
+    event.description = assertPlainString(body.description, 'Event description');
+  }
+  if ('category' in body) {
+    event.category = assertPlainString(body.category, 'Event category');
+  }
+  if ('location' in body) {
+    event.location = assertPlainString(body.location, 'Event location');
+  }
+  if ('isRemote' in body) {
+    event.isRemote = Boolean(body.isRemote === true || body.isRemote === 'true');
+  }
+  if ('startDate' in body) {
+    event.startDate = parseDateInput(body.startDate, 'Start date');
+  }
+  if ('endDate' in body) {
+    event.endDate = parseDateInput(body.endDate, 'End date');
+  }
+  if ('registrationDeadline' in body) {
+    event.registrationDeadline = parseDateInput(
+      body.registrationDeadline,
+      'Registration deadline'
+    );
+  }
+  if ('maxVolunteers' in body) {
+    event.maxVolunteers = Number(body.maxVolunteers);
+  }
+  if ('creditAwardMode' in body) {
+    const mode = assertPlainString(body.creditAwardMode, 'creditAwardMode');
+    if (mode !== 'per_event' && mode !== 'per_hour') {
+      res.status(400).json({
+        success: false,
+        error: 'creditAwardMode must be per_event or per_hour.',
+      });
+      return;
+    }
+    event.creditAwardMode = mode;
+  }
+  if ('creditsOffered' in body) {
+    event.creditsOffered = Number(body.creditsOffered);
+  }
+  if ('maxCreditsPerEvent' in body) {
+    event.maxCreditsPerEvent = Number(body.maxCreditsPerEvent);
+  }
+  if ('requiredSkills' in body) {
+    event.requiredSkills = normalizeSkillsInput(body.requiredSkills);
+  }
+
+  const ruleCheck = validateEventCoreRules({
+    startDate: event.startDate,
+    endDate: event.endDate,
+    registrationDeadline: event.registrationDeadline,
+    maxVolunteers: event.maxVolunteers,
+    registeredCount: event.registeredCount,
+    creditAwardMode: event.creditAwardMode,
+    creditsOffered: event.creditsOffered,
+    maxCreditsPerEvent: event.maxCreditsPerEvent,
+  });
+  if (!ruleCheck.valid) {
+    res.status(400).json({success: false, error: ruleCheck.error});
+    return;
+  }
+
+  await event.validate();
+  await event.save();
+
+  await AuditLog.create({
+    actorUserId: ngoUser._id,
+    actorRole: 'ngo',
+    action: 'EVENT_UPDATED',
+    targetUserId: ngoUser._id,
+    details: {eventId: String(event._id), title: event.title},
+    ipAddress: req.ip || '',
+  });
+
+  res.status(200).json({
+    success: true,
+    message: 'Event updated successfully.',
+    event,
+  });
+}
+
+async function transitionOwnedEvent(
+  req: AuthenticatedRequest,
+  res: Response,
+  nextStatus: EventStatus
+): Promise<void> {
+  const ngoUser = req.authUser!;
+  const event = await loadOwnedEvent(req.params.eventId, ngoUser._id);
+  const cancellationReason = optionalPlainString(req.body?.cancellationReason);
+
+  assertValidEventTransition({
+    currentStatus: event.status,
+    nextStatus,
+    cancellationReason,
+    startDate: event.startDate,
+    endDate: event.endDate,
+    now: nextStatus === 'published' ? new Date() : undefined,
+  });
+
+  let affectedStudentIds: mongoose.Types.ObjectId[] = [];
+
+  if (nextStatus === 'cancelled') {
+    const [existingAttendance, existingCredits] = await Promise.all([
+      Attendance.findOne({eventId: event._id}).select('_id').lean(),
+      CreditTransaction.exists({eventId: event._id}),
+    ]);
+
+    if (existingAttendance || existingCredits) {
+      res.status(409).json({
+        success: false,
+        error:
+          'Cannot cancel this event after volunteer attendance has been recorded or credits have been issued.',
+      });
+      return;
+    }
+
+    const activeRegs = await Registration.find({
+      eventId: event._id,
+      status: {$in: [...ACTIVE_REGISTRATION_STATUSES] as unknown as RegistrationStatus[]},
+    })
+      .select('studentUserId')
+      .lean();
+    affectedStudentIds = activeRegs.map((r) => r.studentUserId);
+
+    await runOptionalTransaction(async (session) => {
+      event.status = 'cancelled';
+      event.cancelledAt = new Date();
+      event.cancellationReason = cancellationReason;
+      event.registeredCount = 0;
+      await event.save(session ? {session} : undefined);
+
+      await Registration.updateMany(
+        {
+          eventId: event._id,
+          status: {$in: [...ACTIVE_REGISTRATION_STATUSES] as unknown as RegistrationStatus[]},
+        },
+        {
+          $set: {
+            status: 'cancelled',
+            cancelledAt: new Date(),
+            cancellationReason: `Event cancelled by NGO: ${cancellationReason}`,
+          },
+        },
+        session ? {session} : undefined
+      );
+    });
+
+    for (const studentUserId of affectedStudentIds) {
+      await Notification.create({
+        recipientUserId: studentUserId,
+        title: `Event Cancelled: ${event.title}`,
+        message: `'${event.title}' was cancelled by the organizing NGO. Reason: ${cancellationReason}`,
+        type: 'event',
+        relatedEntityId: String(event._id),
+      });
+    }
+  } else {
+    event.status = nextStatus;
+    if (nextStatus === 'published') event.publishedAt = event.publishedAt || new Date();
+    if (nextStatus === 'completed') event.completedAt = new Date();
+    await event.save();
+  }
+
+  await AuditLog.create({
+    actorUserId: ngoUser._id,
+    actorRole: 'ngo',
+    action: `EVENT_${nextStatus.toUpperCase()}`,
+    targetUserId: ngoUser._id,
+    details: {
+      eventId: String(event._id),
+      status: event.status,
+      cancellationReason: nextStatus === 'cancelled' ? cancellationReason : undefined,
+      notifiedVolunteers: affectedStudentIds.length,
+    },
+    ipAddress: req.ip || '',
+  });
+
+  res.status(200).json({
+    success: true,
+    message: `Event transitioned to '${event.status}'.`,
+    event,
+  });
+}
+
+export async function publishNgoEvent(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  await transitionOwnedEvent(req, res, 'published');
+}
+
+export async function startNgoEvent(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  await transitionOwnedEvent(req, res, 'ongoing');
+}
+
+export async function completeNgoEvent(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  await transitionOwnedEvent(req, res, 'completed');
+}
+
+export async function cancelNgoEvent(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  await transitionOwnedEvent(req, res, 'cancelled');
+}
+
+// ============================================================================
+// NGO Registration Approval & Rejection
+// ============================================================================
+
+export async function listNgoEventRegistrations(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const event = await loadOwnedEvent(req.params.eventId, req.authUser!._id);
+  const {page, limit, skip} = parsePagination(req.query as Record<string, unknown>);
+  const statusParam = optionalPlainString(req.query.status);
+
+  const filter: Record<string, unknown> = {eventId: event._id};
+  if (statusParam) {
+    if (statusParam === 'approved') {
+      filter.status = {$in: [...APPROVED_REGISTRATION_STATUSES]};
+    } else if (['pending', 'rejected', 'cancelled'].includes(statusParam)) {
+      filter.status = statusParam;
+    } else {
+      res.status(400).json({success: false, error: 'Invalid registration status filter.'});
+      return;
+    }
+  }
+
+  const [total, registrations] = await Promise.all([
+    Registration.countDocuments(filter),
+    Registration.find(filter)
+      .sort({registeredAt: -1, createdAt: -1})
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+  ]);
+
+  const studentIds = registrations.map((r) => r.studentUserId);
+  const [profiles, users] = await Promise.all([
+    studentIds.length > 0
+      ? StudentProfile.find({userId: {$in: studentIds}})
+          .select('userId fullName institution department yearOfStudy skills bio totalCredits')
+          .lean()
+      : [],
+    studentIds.length > 0
+      ? User.find({_id: {$in: studentIds}})
+          .select('uniquePlatformId')
+          .lean()
+      : [],
+  ]);
+
+  const profileMap = new Map(profiles.map((p) => [String(p.userId), p]));
+  const userMap = new Map(users.map((u) => [String(u._id), u]));
+
+  const items = registrations.map((reg) => {
+    const profile = profileMap.get(String(reg.studentUserId)) || null;
+    const u = userMap.get(String(reg.studentUserId)) || null;
+    const rawStatus = String(reg.status);
+
+    return {
+      ...reg,
+      status: normalizeRegistrationStatus(rawStatus),
+      legacyStatus: rawStatus === 'registered' ? 'registered' : undefined,
+      volunteer: profile
+        ? {
+            studentUserId: reg.studentUserId,
+            uniquePlatformId: u?.uniquePlatformId || null,
+            fullName: profile.fullName,
+            institution: profile.institution,
+            department: profile.department,
+            yearOfStudy: profile.yearOfStudy,
+            skills: profile.skills,
+            bio: profile.bio,
+            totalCredits: profile.totalCredits,
+          }
+        : null,
+    };
+  });
+
+  res.status(200).json({
+    success: true,
+    registrations: items,
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    },
+  });
+}
+
+export async function approveNgoRegistration(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const ngoUser = req.authUser!;
+  const {registrationId} = req.params;
+  if (!mongoose.isValidObjectId(registrationId)) {
+    res.status(400).json({success: false, error: 'Invalid registration ID.'});
+    return;
+  }
+
+  const registration = await Registration.findById(registrationId);
+  if (!registration) {
+    res.status(404).json({success: false, error: 'Registration not found.'});
+    return;
+  }
+
+  const event = await Event.findById(registration.eventId);
+  if (!event) {
+    res.status(404).json({success: false, error: 'Associated event not found.'});
+    return;
+  }
+
+  if (String(event.ngoUserId) !== String(ngoUser._id)) {
+    res.status(403).json({
+      success: false,
+      error: 'Forbidden: you do not own this event.',
+    });
+    return;
+  }
+
+  if (event.status !== 'published' && event.status !== 'ongoing') {
+    res.status(400).json({
+      success: false,
+      error: `Cannot approve registrations while event status is '${event.status}'.`,
+    });
+    return;
+  }
+
+  const transitionCheck = validateRegistrationTransition({
+    currentStatus: normalizeRegistrationStatus(String(registration.status)),
+    nextStatus: 'approved',
+  });
+  if (!transitionCheck.valid) {
+    res.status(400).json({success: false, error: transitionCheck.error});
+    return;
+  }
+
+  let updatedRegistration: IRegistration | null = null;
+  let updatedEvent: IEvent | null = null;
+
+  await runOptionalTransaction(async (session) => {
+    const incremented = await Event.findOneAndUpdate(
+      {
+        _id: event._id,
+        status: {$in: ['published', 'ongoing']},
+        $expr: {$lt: ['$registeredCount', '$maxVolunteers']},
+      },
+      {$inc: {registeredCount: 1}},
+      session ? {new: true, session} : {new: true}
+    );
+
+    if (!incremented) {
+      const err = new Error(
+        'Event has reached maximum volunteer capacity or is no longer open for approvals.'
+      ) as Error & {statusCode?: number};
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const approvedReg = await Registration.findOneAndUpdate(
+      {_id: registration._id, status: 'pending'},
+      {
+        $set: {
+          status: 'approved',
+          reviewedByNgoId: ngoUser._id,
+          reviewedAt: new Date(),
+          rejectionReason: '',
+        },
+      },
+      session ? {new: true, session} : {new: true}
+    );
+
+    if (!approvedReg) {
+      // Compensate seat increment if running without multi-document MongoDB transaction
+      if (!session) {
+        await Event.findOneAndUpdate(
+          {_id: event._id, registeredCount: {$gt: 0}},
+          {$inc: {registeredCount: -1}}
+        ).catch(() => undefined);
+      }
+      const err = new Error(
+        'Registration is no longer pending (modified concurrently).'
+      ) as Error & {statusCode?: number};
+      err.statusCode = 409;
+      throw err;
+    }
+
+    updatedEvent = incremented;
+    updatedRegistration = approvedReg;
+  });
+
+  const finalEvent = updatedEvent as IEvent | null;
+
+  await AuditLog.create({
+    actorUserId: ngoUser._id,
+    actorRole: 'ngo',
+    action: 'REGISTRATION_APPROVED',
+    targetUserId: registration.studentUserId,
+    details: {
+      registrationId: String(registration._id),
+      eventId: String(event._id),
+      registeredCountAfter: finalEvent?.registeredCount ?? event.registeredCount + 1,
+    },
+    ipAddress: req.ip || '',
+  });
+
+  await Notification.create({
+    recipientUserId: registration.studentUserId,
+    title: `Registration Approved: ${event.title}`,
+    message: `Your registration for '${event.title}' has been approved by the organizing NGO.`,
+    type: 'event',
+    relatedEntityId: String(event._id),
+  });
+
+  res.status(200).json({
+    success: true,
+    message: 'Volunteer registration approved.',
+    registration: updatedRegistration,
+    registeredCount: finalEvent?.registeredCount,
+  });
+}
+
+export async function rejectNgoRegistration(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const ngoUser = req.authUser!;
+  const {registrationId} = req.params;
+  if (!mongoose.isValidObjectId(registrationId)) {
+    res.status(400).json({success: false, error: 'Invalid registration ID.'});
+    return;
+  }
+
+  const rejectionReason = assertPlainString(
+    req.body?.rejectionReason ?? req.body?.reason,
+    'Rejection reason'
+  );
+
+  const registration = await Registration.findById(registrationId);
+  if (!registration) {
+    res.status(404).json({success: false, error: 'Registration not found.'});
+    return;
+  }
+
+  const event = await Event.findById(registration.eventId);
+  if (!event) {
+    res.status(404).json({success: false, error: 'Associated event not found.'});
+    return;
+  }
+
+  if (String(event.ngoUserId) !== String(ngoUser._id)) {
+    res.status(403).json({
+      success: false,
+      error: 'Forbidden: you do not own this event.',
+    });
+    return;
+  }
+
+  const transitionCheck = validateRegistrationTransition({
+    currentStatus: normalizeRegistrationStatus(String(registration.status)),
+    nextStatus: 'rejected',
+    rejectionReason,
+  });
+  if (!transitionCheck.valid) {
+    res.status(400).json({success: false, error: transitionCheck.error});
+    return;
+  }
+
+  const rejectedReg = await Registration.findOneAndUpdate(
+    {_id: registration._id, status: 'pending'},
+    {
+      $set: {
+        status: 'rejected',
+        reviewedByNgoId: ngoUser._id,
+        reviewedAt: new Date(),
+        rejectionReason,
+      },
+    },
+    {new: true}
+  );
+
+  if (!rejectedReg) {
+    res.status(409).json({
+      success: false,
+      error: 'Registration is no longer pending.',
+    });
+    return;
+  }
+
+  await AuditLog.create({
+    actorUserId: ngoUser._id,
+    actorRole: 'ngo',
+    action: 'REGISTRATION_REJECTED',
+    targetUserId: registration.studentUserId,
+    details: {
+      registrationId: String(registration._id),
+      eventId: String(event._id),
+      rejectionReason,
+    },
+    ipAddress: req.ip || '',
+  });
+
+  await Notification.create({
+    recipientUserId: registration.studentUserId,
+    title: `Registration Update: ${event.title}`,
+    message: `Your registration for '${event.title}' was not approved. Reason: ${rejectionReason}`,
+    type: 'event',
+    relatedEntityId: String(event._id),
+  });
+
+  res.status(200).json({
+    success: true,
+    message: 'Volunteer registration rejected.',
+    registration: rejectedReg,
+  });
+}
+
+// ============================================================================
+// NGO Task Creation & Allocation (/api/ngo)
+// ============================================================================
+
+export async function createNgoEventTask(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const ngoUser = req.authUser!;
+  const event = await loadOwnedEvent(req.params.eventId, ngoUser._id);
+
+  if (event.status === 'completed' || event.status === 'cancelled') {
+    res.status(400).json({
+      success: false,
+      error: `Cannot create tasks for an event in '${event.status}' status.`,
+    });
+    return;
+  }
+
+  const body = (req.body || {}) as Record<string, unknown>;
+  const assignedToStudentId = assertPlainString(
+    body.assignedToStudentId,
+    'Assigned volunteer studentUserId'
+  );
+  if (!mongoose.isValidObjectId(assignedToStudentId)) {
+    res.status(400).json({success: false, error: 'Invalid assignedToStudentId.'});
+    return;
+  }
+
+  const title = assertPlainString(body.title, 'Task title');
+  const description = optionalPlainString(body.description);
+  const priority = (optionalPlainString(body.priority) || 'medium') as TaskPriority;
+  if (!ALLOWED_TASK_PRIORITIES.has(priority)) {
+    res.status(400).json({
+      success: false,
+      error: 'Task priority must be low, medium, or high.',
+    });
+    return;
+  }
+
+  let dueDate: Date | null = null;
+  if (body.dueDate !== undefined && body.dueDate !== null && body.dueDate !== '') {
+    dueDate = parseDateInput(body.dueDate, 'Due date');
+  }
+
+  const approvedReg = await Registration.findOne({
+    eventId: event._id,
+    studentUserId: assignedToStudentId,
+    status: {$in: [...APPROVED_REGISTRATION_STATUSES] as unknown as RegistrationStatus[]},
+  }).lean();
+
+  if (!approvedReg) {
+    res.status(400).json({
+      success: false,
+      error:
+        'Tasks can only be allocated to volunteers with an approved registration for this event.',
+    });
+    return;
+  }
+
+  const task = await Task.create({
+    eventId: event._id,
+    ngoUserId: ngoUser._id,
+    assignedToStudentId,
+    title,
+    description,
+    priority,
+    status: 'assigned',
+    dueDate,
+  });
+
+  await AuditLog.create({
+    actorUserId: ngoUser._id,
+    actorRole: 'ngo',
+    action: 'TASK_CREATED',
+    targetUserId: assignedToStudentId as unknown as mongoose.Types.ObjectId,
+    details: {
+      taskId: String(task._id),
+      eventId: String(event._id),
+      title: task.title,
+      priority: task.priority,
+    },
+    ipAddress: req.ip || '',
+  });
+
+  await Notification.create({
+    recipientUserId: assignedToStudentId,
+    title: `New Task Assigned (${event.title})`,
+    message: `You were assigned '${task.title}' (${task.priority} priority) for '${event.title}'.`,
+    type: 'task',
+    relatedEntityId: String(task._id),
+  });
+
+  res.status(201).json({
+    success: true,
+    message: 'Task created and assigned to approved volunteer.',
+    task,
+  });
+}
+
+export async function listNgoEventTasks(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const event = await loadOwnedEvent(req.params.eventId, req.authUser!._id);
+  const {page, limit, skip} = parsePagination(req.query as Record<string, unknown>);
+  const statusParam = optionalPlainString(req.query.status);
+  const studentFilter = optionalPlainString(req.query.assignedToStudentId);
+
+  const filter: Record<string, unknown> = {eventId: event._id};
+  if (statusParam) {
+    if (!ALLOWED_TASK_STATUSES.has(statusParam as TaskStatus)) {
+      res.status(400).json({success: false, error: 'Invalid task status filter.'});
+      return;
+    }
+    filter.status = statusParam;
+  }
+  if (studentFilter) {
+    if (!mongoose.isValidObjectId(studentFilter)) {
+      res.status(400).json({success: false, error: 'Invalid assignedToStudentId filter.'});
+      return;
+    }
+    filter.assignedToStudentId = studentFilter;
+  }
+
+  const [total, tasks] = await Promise.all([
+    Task.countDocuments(filter),
+    Task.find(filter)
+      .sort({createdAt: -1})
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+  ]);
+
+  const studentIds = [...new Set(tasks.map((t) => String(t.assignedToStudentId)))];
+  const profiles =
+    studentIds.length > 0
+      ? await StudentProfile.find({userId: {$in: studentIds}})
+          .select('userId fullName institution department')
+          .lean()
+      : [];
+  const profileMap = new Map(profiles.map((p) => [String(p.userId), p]));
+
+  const items = tasks.map((task) => ({
+    ...task,
+    assignee: profileMap.get(String(task.assignedToStudentId)) || null,
+  }));
+
+  res.status(200).json({
+    success: true,
+    tasks: items,
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    },
+  });
+}
+
+export async function updateNgoTask(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const ngoUser = req.authUser!;
+  const {taskId} = req.params;
+  if (!mongoose.isValidObjectId(taskId)) {
+    res.status(400).json({success: false, error: 'Invalid task ID.'});
+    return;
+  }
+
+  const task = await Task.findById(taskId);
+  if (!task) {
+    res.status(404).json({success: false, error: 'Task not found.'});
+    return;
+  }
+
+  if (String(task.ngoUserId) !== String(ngoUser._id)) {
+    res.status(403).json({
+      success: false,
+      error: 'Forbidden: you do not own this task.',
+    });
+    return;
+  }
+
+  const body = (req.body || {}) as Record<string, unknown>;
+  let reassigned = false;
+
+  if ('assignedToStudentId' in body) {
+    const newStudentId = assertPlainString(
+      body.assignedToStudentId,
+      'assignedToStudentId'
+    );
+    if (!mongoose.isValidObjectId(newStudentId)) {
+      res.status(400).json({success: false, error: 'Invalid assignedToStudentId.'});
+      return;
+    }
+    const approvedReg = await Registration.findOne({
+      eventId: task.eventId,
+      studentUserId: newStudentId,
+      status: {$in: [...APPROVED_REGISTRATION_STATUSES] as unknown as RegistrationStatus[]},
+    }).lean();
+    if (!approvedReg) {
+      res.status(400).json({
+        success: false,
+        error: 'Tasks can only be assigned to approved volunteers for this event.',
+      });
+      return;
+    }
+    reassigned = String(task.assignedToStudentId) !== newStudentId;
+    task.assignedToStudentId = newStudentId as unknown as mongoose.Types.ObjectId;
+  }
+
+  if ('title' in body) task.title = assertPlainString(body.title, 'Task title');
+  if ('description' in body) {
+    task.description = optionalPlainString(body.description);
+  }
+  if ('priority' in body) {
+    const priority = assertPlainString(body.priority, 'Priority') as TaskPriority;
+    if (!ALLOWED_TASK_PRIORITIES.has(priority)) {
+      res.status(400).json({
+        success: false,
+        error: 'Priority must be low, medium, or high.',
+      });
+      return;
+    }
+    task.priority = priority;
+  }
+  if ('status' in body) {
+    const status = assertPlainString(body.status, 'Task status') as TaskStatus;
+    if (!ALLOWED_TASK_STATUSES.has(status)) {
+      res.status(400).json({
+        success: false,
+        error: 'Task status must be assigned, in_progress, or completed.',
+      });
+      return;
+    }
+    task.status = status;
+    task.completedAt = status === 'completed' ? task.completedAt || new Date() : null;
+  }
+  if ('dueDate' in body) {
+    task.dueDate =
+      body.dueDate === null || body.dueDate === ''
+        ? null
+        : parseDateInput(body.dueDate, 'Due date');
+  }
+
+  await task.validate();
+  await task.save();
+
+  await AuditLog.create({
+    actorUserId: ngoUser._id,
+    actorRole: 'ngo',
+    action: 'TASK_UPDATED',
+    targetUserId: task.assignedToStudentId,
+    details: {
+      taskId: String(task._id),
+      eventId: String(task.eventId),
+      status: task.status,
+      reassigned,
+    },
+    ipAddress: req.ip || '',
+  });
+
+  if (reassigned) {
+    await Notification.create({
+      recipientUserId: task.assignedToStudentId,
+      title: 'Task Assigned to You',
+      message: `You were assigned task '${task.title}'.`,
+      type: 'task',
+      relatedEntityId: String(task._id),
+    });
+  }
+
+  res.status(200).json({
+    success: true,
+    message: 'Task updated successfully.',
+    task,
+  });
+}
+
+export async function deleteNgoTask(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const ngoUser = req.authUser!;
+  const {taskId} = req.params;
+  if (!mongoose.isValidObjectId(taskId)) {
+    res.status(400).json({success: false, error: 'Invalid task ID.'});
+    return;
+  }
+
+  const task = await Task.findById(taskId);
+  if (!task) {
+    res.status(404).json({success: false, error: 'Task not found.'});
+    return;
+  }
+  if (String(task.ngoUserId) !== String(ngoUser._id)) {
+    res.status(403).json({
+      success: false,
+      error: 'Forbidden: you do not own this task.',
+    });
+    return;
+  }
+
+  await Task.deleteOne({_id: task._id});
+
+  await AuditLog.create({
+    actorUserId: ngoUser._id,
+    actorRole: 'ngo',
+    action: 'TASK_DELETED',
+    targetUserId: task.assignedToStudentId,
+    details: {
+      taskId: String(task._id),
+      eventId: String(task.eventId),
+      title: task.title,
+    },
+    ipAddress: req.ip || '',
+  });
+
+  res.status(200).json({
+    success: true,
+    message: 'Task deleted.',
+  });
+}
+
+// ============================================================================
+// NGO Attendance Marking, Verification & Event Credits (/api/ngo)
+// ============================================================================
+
+export async function listNgoEventAttendance(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const event = await loadOwnedEvent(req.params.eventId, req.authUser!._id);
+  const {page, limit, skip} = parsePagination(req.query as Record<string, unknown>);
+
+  const regFilter = {
+    eventId: event._id,
+    status: {$in: [...APPROVED_REGISTRATION_STATUSES] as unknown as RegistrationStatus[]},
+  };
+
+  const [total, approvedRegs] = await Promise.all([
+    Registration.countDocuments(regFilter),
+    Registration.find(regFilter)
+      .sort({registeredAt: 1})
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+  ]);
+
+  const studentIds = approvedRegs.map((r) => r.studentUserId);
+  const [profiles, users, attendances, credits] = await Promise.all([
+    studentIds.length > 0
+      ? StudentProfile.find({userId: {$in: studentIds}})
+          .select('userId fullName institution department totalCredits')
+          .lean()
+      : [],
+    studentIds.length > 0
+      ? User.find({_id: {$in: studentIds}})
+          .select('uniquePlatformId')
+          .lean()
+      : [],
+    studentIds.length > 0
+      ? Attendance.find({eventId: event._id, studentUserId: {$in: studentIds}}).lean()
+      : [],
+    studentIds.length > 0
+      ? CreditTransaction.find({
+          eventId: event._id,
+          studentUserId: {$in: studentIds},
+        }).lean()
+      : [],
+  ]);
+
+  const profileMap = new Map(profiles.map((p) => [String(p.userId), p]));
+  const userMap = new Map(users.map((u) => [String(u._id), u]));
+  const attMap = new Map(attendances.map((a) => [String(a.studentUserId), a]));
+
+  const netCreditsByStudent = new Map<string, number>();
+  for (const tx of credits) {
+    const key = String(tx.studentUserId);
+    netCreditsByStudent.set(
+      key,
+      roundCredits((netCreditsByStudent.get(key) || 0) + Number(tx.credits || 0))
+    );
+  }
+
+  const roster = approvedRegs.map((reg) => {
+    const sid = String(reg.studentUserId);
+    const profile = profileMap.get(sid) || null;
+    const u = userMap.get(sid) || null;
+    const att = attMap.get(sid) || null;
+    return {
+      studentUserId: reg.studentUserId,
+      uniquePlatformId: u?.uniquePlatformId || null,
+      fullName: profile?.fullName || 'Student Volunteer',
+      institution: profile?.institution || '',
+      department: profile?.department || '',
+      attendance: att
+        ? {
+            ...att,
+            verificationStatus: att.verificationStatus || 'marked',
+          }
+        : null,
+      netCreditsIssued: netCreditsByStudent.get(sid) || 0,
+    };
+  });
+
+  res.status(200).json({
+    success: true,
+    roster,
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    },
+  });
+}
+
+export async function markNgoEventAttendance(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const ngoUser = req.authUser!;
+  const event = await loadOwnedEvent(req.params.eventId, ngoUser._id);
+
+  if (event.status === 'draft' || event.status === 'cancelled') {
+    res.status(400).json({
+      success: false,
+      error: `Cannot mark attendance for an event in '${event.status}' status.`,
+    });
+    return;
+  }
+
+  const body = (req.body || {}) as Record<string, unknown>;
+  const studentUserId = assertPlainString(body.studentUserId, 'studentUserId');
+  if (!mongoose.isValidObjectId(studentUserId)) {
+    res.status(400).json({success: false, error: 'Invalid studentUserId.'});
+    return;
+  }
+
+  const status = assertPlainString(body.status, 'Attendance status') as AttendanceStatus;
+  if (!ALLOWED_ATTENDANCE_STATUSES.has(status)) {
+    res.status(400).json({
+      success: false,
+      error: 'Attendance status must be present, absent, or excused.',
+    });
+    return;
+  }
+
+  const hoursServed =
+    status === 'present'
+      ? Number(body.hoursServed)
+      : body.hoursServed !== undefined
+        ? Number(body.hoursServed)
+        : 0;
+  const notes = optionalPlainString(body.notes);
+
+  const approvedReg = await Registration.findOne({
+    eventId: event._id,
+    studentUserId,
+    status: {$in: [...APPROVED_REGISTRATION_STATUSES] as unknown as RegistrationStatus[]},
+  }).lean();
+  if (!approvedReg) {
+    res.status(400).json({
+      success: false,
+      error: 'Attendance can only be marked for volunteers with an approved registration.',
+    });
+    return;
+  }
+
+  let attendance = await Attendance.findOne({
+    eventId: event._id,
+    studentUserId,
+  });
+
+  if (attendance) {
+    if (attendance.verificationStatus === 'verified') {
+      res.status(409).json({
+        success: false,
+        error:
+          'This attendance record is already verified. Use the attendance verification endpoint to audit or reverse credits.',
+      });
+      return;
+    }
+    attendance.status = status;
+    attendance.hoursServed = hoursServed;
+    attendance.notes = notes;
+    attendance.markedByNgoId = ngoUser._id;
+    attendance.markedAt = new Date();
+  } else {
+    attendance = new Attendance({
+      eventId: event._id,
+      studentUserId,
+      markedByNgoId: ngoUser._id,
+      status,
+      hoursServed,
+      notes,
+      markedAt: new Date(),
+      verificationStatus: 'marked',
+    });
+  }
+
+  await attendance.validate();
+  await attendance.save();
+
+  await AuditLog.create({
+    actorUserId: ngoUser._id,
+    actorRole: 'ngo',
+    action: 'ATTENDANCE_MARKED',
+    targetUserId: attendance.studentUserId,
+    details: {
+      attendanceId: String(attendance._id),
+      eventId: String(event._id),
+      status: attendance.status,
+      hoursServed: attendance.hoursServed,
+    },
+    ipAddress: req.ip || '',
+  });
+
+  await Notification.create({
+    recipientUserId: attendance.studentUserId,
+    title: `Attendance Marked (${event.title})`,
+    message: `Your attendance for '${event.title}' was marked as '${attendance.status}' (${attendance.hoursServed} hrs). Credits are issued once verified.`,
+    type: 'attendance',
+    relatedEntityId: String(attendance._id),
+  });
+
+  res.status(200).json({
+    success: true,
+    message: 'Attendance marked (awaiting verification for credit calculation).',
+    attendance,
+  });
+}
+
+export async function verifyNgoAttendance(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const ngoUser = req.authUser!;
+  const {attendanceId} = req.params;
+  if (!mongoose.isValidObjectId(attendanceId)) {
+    res.status(400).json({success: false, error: 'Invalid attendance ID.'});
+    return;
+  }
+
+  const attendance = await Attendance.findById(attendanceId);
+  if (!attendance) {
+    res.status(404).json({success: false, error: 'Attendance record not found.'});
+    return;
+  }
+
+  const event = await loadOwnedEvent(String(attendance.eventId), ngoUser._id);
+  if (event.status === 'draft' || event.status === 'cancelled') {
+    res.status(400).json({
+      success: false,
+      error: `Cannot verify attendance for an event in '${event.status}' status.`,
+    });
+    return;
+  }
+
+  const body = (req.body || {}) as Record<string, unknown>;
+  const prevStatus = attendance.status;
+  const prevHours = attendance.hoursServed;
+  const prevAttendanceState = {
+    status: attendance.status,
+    hoursServed: attendance.hoursServed,
+    verificationStatus: attendance.verificationStatus,
+    verifiedByNgoId: attendance.verifiedByNgoId,
+    verifiedAt: attendance.verifiedAt,
+    verificationNotes: attendance.verificationNotes,
+  };
+
+  if ('status' in body) {
+    const nextStatus = assertPlainString(body.status, 'Attendance status') as AttendanceStatus;
+    if (!ALLOWED_ATTENDANCE_STATUSES.has(nextStatus)) {
+      res.status(400).json({
+        success: false,
+        error: 'Attendance status must be present, absent, or excused.',
+      });
+      return;
+    }
+    attendance.status = nextStatus;
+    if (nextStatus !== 'present' && !('hoursServed' in body)) {
+      attendance.hoursServed = 0;
+    }
+  }
+  if ('hoursServed' in body) {
+    attendance.hoursServed = Number(body.hoursServed);
+  }
+  if ('verificationNotes' in body) {
+    attendance.verificationNotes = optionalPlainString(body.verificationNotes);
+  }
+
+  // Protect against silently altering hoursServed after unreversed positive credits exist
+  const existingCredits = await CreditTransaction.find({
+    eventId: event._id,
+    studentUserId: attendance.studentUserId,
+  }).lean();
+  const netCreditsBefore = roundCredits(
+    existingCredits.reduce((sum, tx) => sum + Number(tx.credits || 0), 0)
+  );
+
+  if (
+    netCreditsBefore > 0 &&
+    attendance.status === 'present' &&
+    prevStatus === 'present' &&
+    attendance.hoursServed !== prevHours
+  ) {
+    res.status(409).json({
+      success: false,
+      error:
+        'Earned credits have already been issued for this attendance record. Reverse credits by verifying status as absent/excused with a reversalReason before adjusting hours.',
+    });
+    return;
+  }
+
+  const issuedCertBefore = await Certificate.findOne({
+    eventId: event._id,
+    studentUserId: attendance.studentUserId,
+    status: 'issued',
+  });
+
+  const reversalReason = optionalPlainString(body.reversalReason);
+  if (
+    (netCreditsBefore > 0 || Boolean(issuedCertBefore)) &&
+    attendance.status !== 'present' &&
+    !reversalReason
+  ) {
+    res.status(400).json({
+      success: false,
+      error:
+        'A reversalReason is required when correcting credited or certified attendance to absent or excused.',
+    });
+    return;
+  }
+
+  attendance.verificationStatus = 'verified';
+  attendance.verifiedByNgoId = ngoUser._id;
+  attendance.verifiedAt = new Date();
+  await attendance.validate();
+  await attendance.save();
+
+  let creditOutcome: unknown = null;
+  let revokedCertificate: unknown = null;
+
+  try {
+    if (attendance.status === 'present') {
+      creditOutcome = await issueCreditsForVerifiedAttendance({
+        attendanceId: attendance._id,
+        awardedByNgoId: ngoUser._id,
+        ipAddress: req.ip || '',
+      });
+    } else if (netCreditsBefore > 0) {
+      const reversalRes = await reverseCreditsForAttendance({
+        attendanceId: attendance._id,
+        reversedByNgoId: ngoUser._id,
+        reason: reversalReason,
+        ipAddress: req.ip || '',
+      });
+      creditOutcome = reversalRes;
+      revokedCertificate = reversalRes.revokedCertificate || null;
+    } else if (issuedCertBefore) {
+      const combinedReason = `Automatic revocation due to attendance reversal (${attendance.status}): ${reversalReason}`.slice(
+        0,
+        500
+      );
+      const revRes = await revokeCertificate({
+        certificateId: issuedCertBefore._id,
+        revokedByUserId: ngoUser._id,
+        actorRole: 'ngo',
+        reason: combinedReason,
+        trigger: 'attendance_or_credit_reversal',
+        ipAddress: req.ip || '',
+      });
+      revokedCertificate = revRes.certificate;
+    }
+  } catch (outcomeErr) {
+    // Compensating restore of attendance if credit reversal or certificate revocation fails
+    attendance.status = prevAttendanceState.status;
+    attendance.hoursServed = prevAttendanceState.hoursServed;
+    attendance.verificationStatus = prevAttendanceState.verificationStatus;
+    attendance.verifiedByNgoId = prevAttendanceState.verifiedByNgoId;
+    attendance.verifiedAt = prevAttendanceState.verifiedAt;
+    attendance.verificationNotes = prevAttendanceState.verificationNotes;
+    await attendance.save().catch(() => undefined);
+    throw outcomeErr;
+  }
+
+  await AuditLog.create({
+    actorUserId: ngoUser._id,
+    actorRole: 'ngo',
+    action: 'ATTENDANCE_VERIFIED',
+    targetUserId: attendance.studentUserId,
+    details: {
+      attendanceId: String(attendance._id),
+      eventId: String(event._id),
+      status: attendance.status,
+      hoursServed: attendance.hoursServed,
+      verificationNotes: attendance.verificationNotes || '',
+    },
+    ipAddress: req.ip || '',
+  });
+
+  res.status(200).json({
+    success: true,
+    message: revokedCertificate
+      ? 'Attendance verified, credits adjusted, and issued certificate automatically revoked.'
+      : 'Attendance verified.',
+    attendance,
+    creditOutcome,
+    revokedCertificate,
+  });
+}
+
+export async function listNgoEventCredits(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const event = await loadOwnedEvent(req.params.eventId, req.authUser!._id);
+  const {page, limit, skip} = parsePagination(req.query as Record<string, unknown>);
+
+  const [allTxs, pagedTxs, totalCount] = await Promise.all([
+    CreditTransaction.find({eventId: event._id}).lean(),
+    CreditTransaction.find({eventId: event._id})
+      .sort({createdAt: -1})
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+    CreditTransaction.countDocuments({eventId: event._id}),
+  ]);
+
+  let totalIssued = 0;
+  let totalReversed = 0;
+  for (const tx of allTxs) {
+    const val = Number(tx.credits || 0);
+    if (val > 0) totalIssued += val;
+    else totalReversed += Math.abs(val);
+  }
+
+  const studentIds = [...new Set(pagedTxs.map((t) => String(t.studentUserId)))];
+  const [profiles, users] = await Promise.all([
+    studentIds.length > 0
+      ? StudentProfile.find({userId: {$in: studentIds}})
+          .select('userId fullName institution totalCredits')
+          .lean()
+      : [],
+    studentIds.length > 0
+      ? User.find({_id: {$in: studentIds}})
+          .select('uniquePlatformId')
+          .lean()
+      : [],
+  ]);
+
+  const profileMap = new Map(profiles.map((p) => [String(p.userId), p]));
+  const userMap = new Map(users.map((u) => [String(u._id), u]));
+
+  const transactions = pagedTxs.map((tx) => {
+    const sid = String(tx.studentUserId);
+    const p = profileMap.get(sid) || null;
+    const u = userMap.get(sid) || null;
+    return {
+      ...tx,
+      student: p
+        ? {
+            studentUserId: tx.studentUserId,
+            uniquePlatformId: u?.uniquePlatformId || null,
+            fullName: p.fullName,
+            institution: p.institution,
+            totalCredits: p.totalCredits,
+          }
+        : null,
+    };
+  });
+
+  res.status(200).json({
+    success: true,
+    summary: {
+      eventId: String(event._id),
+      creditAwardMode: event.creditAwardMode,
+      creditsOffered: event.creditsOffered,
+      maxCreditsPerEvent: event.maxCreditsPerEvent,
+      totalIssued: roundCredits(totalIssued),
+      totalReversed: roundCredits(totalReversed),
+      netCredits: roundCredits(Math.max(0, totalIssued - totalReversed)),
+      transactionCount: totalCount,
+    },
+    transactions,
+    pagination: {
+      page,
+      limit,
+      total: totalCount,
+      totalPages: Math.max(1, Math.ceil(totalCount / limit)),
+    },
+  });
+}
