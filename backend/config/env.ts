@@ -14,13 +14,9 @@ export interface ServerConfig {
     apiKey: string;
     apiSecret: string;
   };
-  smtp: {
-    host: string;
-    port: number;
-    secure: boolean;
-    user: string;
-    pass: string;
-    from: string;
+  resend: {
+    apiKey: string;
+    fromEmail: string;
   };
   adminBootstrapKey: string;
   dataGovIn: {
@@ -41,13 +37,9 @@ export const env: ServerConfig = {
     apiKey: process.env.CLOUDINARY_API_KEY?.trim() || '',
     apiSecret: process.env.CLOUDINARY_API_SECRET?.trim() || '',
   },
-  smtp: {
-    host: process.env.SMTP_HOST?.trim() || '',
-    port: Number(process.env.SMTP_PORT) || 587,
-    secure: process.env.SMTP_SECURE === 'true',
-    user: process.env.SMTP_USER?.trim() || '',
-    pass: process.env.SMTP_PASS?.trim() || '',
-    from: process.env.SMTP_FROM?.trim() || process.env.SMTP_USER?.trim() || '',
+  resend: {
+    apiKey: process.env.RESEND_API_KEY?.trim() || '',
+    fromEmail: process.env.RESEND_FROM_EMAIL?.trim() || '',
   },
   adminBootstrapKey: process.env.ADMIN_BOOTSTRAP_KEY?.trim() || '',
   dataGovIn: {
@@ -76,7 +68,7 @@ export interface EnvDiagnostics {
   jwtSecretConfigured: boolean;
   adminBootstrapKeyConfigured: boolean;
   cloudinaryConfigured: boolean;
-  smtpConfigured: boolean;
+  resendConfigured: boolean;
   dataGovInMcaConfigured: boolean;
   missingVariables: string[];
 }
@@ -90,9 +82,8 @@ export function getEnvDiagnostics(): EnvDiagnostics {
   if (!env.cloudinary.cloudName) missingVariables.push('CLOUDINARY_CLOUD_NAME');
   if (!env.cloudinary.apiKey) missingVariables.push('CLOUDINARY_API_KEY');
   if (!env.cloudinary.apiSecret) missingVariables.push('CLOUDINARY_API_SECRET');
-  if (!env.smtp.host) missingVariables.push('SMTP_HOST');
-  if (!env.smtp.user) missingVariables.push('SMTP_USER');
-  if (!env.smtp.pass) missingVariables.push('SMTP_PASS');
+  if (!env.resend.apiKey) missingVariables.push('RESEND_API_KEY');
+  if (!env.resend.fromEmail) missingVariables.push('RESEND_FROM_EMAIL');
 
   return {
     mongoConfigured: Boolean(env.mongoUri),
@@ -101,7 +92,7 @@ export function getEnvDiagnostics(): EnvDiagnostics {
     cloudinaryConfigured: Boolean(
       env.cloudinary.cloudName && env.cloudinary.apiKey && env.cloudinary.apiSecret
     ),
-    smtpConfigured: Boolean(env.smtp.host && env.smtp.user && env.smtp.pass),
+    resendConfigured: Boolean(env.resend.apiKey && env.resend.fromEmail),
     dataGovInMcaConfigured: Boolean(
       env.dataGovIn.apiKey && env.dataGovIn.mcaResourceId
     ),

@@ -7,8 +7,8 @@ import {v2 as cloudinary} from 'cloudinary';
 import cookieParser from 'cookie-parser';
 import express from 'express';
 import mongoose from 'mongoose';
-import nodemailer from 'nodemailer';
 import {env} from '../backend/config/env.ts';
+import {resendTransport} from '../backend/config/mailer.ts';
 import {resetHealthCacheForTests} from '../backend/controllers/healthController.ts';
 import {signSessionToken} from '../backend/middleware/auth.ts';
 import {
@@ -525,14 +525,15 @@ function setupPhase6Harness(t: test.TestContext) {
 
   const origJwt = env.jwtSecret;
   const origCloud = {...env.cloudinary};
-  const origSmtpHost = env.smtp.host;
+  const origResend = {...env.resend};
   const prevCertSecret = process.env.CERTIFICATE_SIGNING_SECRET;
 
   env.jwtSecret = 'phase6_isolated_test_jwt_secret_key_123456';
   env.cloudinary.cloudName = 'test-cloud';
   env.cloudinary.apiKey = 'test-key';
   env.cloudinary.apiSecret = 'test-secret';
-  env.smtp.host = '';
+  env.resend.apiKey = '';
+  env.resend.fromEmail = '';
   process.env.CERTIFICATE_SIGNING_SECRET = 'phase6_cert_hmac_secret_123456';
 
   t.mock.method(User, 'exists', async (filter: Record<string, unknown>) => {
@@ -816,7 +817,7 @@ function setupPhase6Harness(t: test.TestContext) {
     }
     env.jwtSecret = origJwt;
     env.cloudinary = origCloud;
-    env.smtp.host = origSmtpHost;
+    env.resend = origResend;
     if (prevCertSecret === undefined) {
       delete process.env.CERTIFICATE_SIGNING_SECRET;
     } else {
@@ -1369,7 +1370,7 @@ test('Phase 6 (A1, A2, A3, B4, B5, B6, B8): Certificate reversal consistency, No
 test('Phase 6 (B7): Public /api/health caches dependency probes and healthCheckLimiter enforces rate limits', async (t) => {
   resetHealthCacheForTests();
   const prevCloud = {...env.cloudinary};
-  const prevSmtp = {...env.smtp};
+  const prevResend = {...env.resend};
   const prevJwt = env.jwtSecret;
   const origReadyDesc = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState');
 
@@ -1377,26 +1378,30 @@ test('Phase 6 (B7): Public /api/health caches dependency probes and healthCheckL
   env.cloudinary.cloudName = 'test-cloud';
   env.cloudinary.apiKey = 'test-key';
   env.cloudinary.apiSecret = 'test-secret';
-  env.smtp.host = 'smtp.example.org';
-  env.smtp.user = 'health-user';
-  env.smtp.pass = 'health-pass';
+  env.resend.apiKey = 're_phase6_health_key_123456';
+  env.resend.fromEmail = 'onboarding@resend.dev';
   Object.defineProperty(mongoose.connection, 'readyState', {
     get: () => 1,
     configurable: true,
   });
 
   let cloudPingCalls = 0;
-  let smtpVerifyCalls = 0;
+  let resendVerifyCalls = 0;
 
   t.mock.method(cloudinary, 'config', () => ({}));
   t.mock.method(cloudinary.api, 'ping', async () => {
     cloudPingCalls += 1;
     return {status: 'ok'};
   });
-  t.mock.method(nodemailer, 'createTransport', () => ({
-    verify: async () => {
-      smtpVerifyCalls += 1;
-      return true;
+  t.mock.method(resendTransport, 'createClient', () => ({
+    domains: {
+      list: async () => {
+        resendVerifyCalls += 1;
+        return {data: [], error: null};
+      },
+    },
+    emails: {
+      send: async () => ({data: {id: 'health-unused'}, error: null}),
     },
   }));
 
@@ -1422,14 +1427,14 @@ test('Phase 6 (B7): Public /api/health caches dependency probes and healthCheckL
     assert.equal(r2.status, 200);
     assert.equal(r3.status, 200);
     assert.equal(cloudPingCalls, 1);
-    assert.equal(smtpVerifyCalls, 1);
+    assert.equal(resendVerifyCalls, 1);
 
     // Subsequent call within TTL serves from cache (X-Health-Cache: HIT)
     const cachedRes = await fetch(`${srv.baseUrl}/api/health`);
     assert.equal(cachedRes.status, 200);
     assert.equal(cachedRes.headers.get('x-health-cache'), 'HIT');
     assert.equal(cloudPingCalls, 1);
-    assert.equal(smtpVerifyCalls, 1);
+    assert.equal(resendVerifyCalls, 1);
 
     // Dedicated health rate limiter enforces 429 RATE_LIMIT_EXCEEDED
     const l1 = await fetch(`${srv.baseUrl}/api/limited-health`);
@@ -1444,7 +1449,7 @@ test('Phase 6 (B7): Public /api/health caches dependency probes and healthCheckL
     resetHealthCacheForTests();
     await srv.close();
     env.cloudinary = prevCloud;
-    env.smtp = prevSmtp;
+    env.resend = prevResend;
     env.jwtSecret = prevJwt;
     if (origReadyDesc) {
       Object.defineProperty(mongoose.connection, 'readyState', origReadyDesc);

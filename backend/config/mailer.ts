@@ -1,4 +1,4 @@
-import nodemailer, {type Transporter} from 'nodemailer';
+import {Resend} from 'resend';
 import {env} from './env.ts';
 
 export type MailerHealthStatus = 'verified' | 'not_configured' | 'error';
@@ -8,58 +8,79 @@ export interface MailerHealthReport {
   message: string;
 }
 
-export function isSmtpConfigured(): boolean {
-  return Boolean(env.smtp.host && env.smtp.user && env.smtp.pass);
+export interface EmailSendResult {
+  sent: boolean;
+  messageId?: string;
+  error?: string;
 }
 
-function createTransporter(): Transporter | null {
-  if (!isSmtpConfigured()) {
-    return null;
-  }
+export interface ResendClientLike {
+  emails: {
+    send(payload: {
+      from: string;
+      to: string | string[];
+      subject: string;
+      html: string;
+      text: string;
+    }): Promise<{
+      data: {id?: string} | null;
+      error: {message?: string; statusCode?: number | null; name?: string} | null;
+    }>;
+  };
+  domains: {
+    list(): Promise<{
+      data: unknown;
+      error: {message?: string; statusCode?: number | null; name?: string} | null;
+    }>;
+  };
+}
 
-  return nodemailer.createTransport({
-    host: env.smtp.host,
-    port: env.smtp.port,
-    secure: env.smtp.secure,
-    auth: {
-      user: env.smtp.user,
-      pass: env.smtp.pass,
-    },
-    connectionTimeout: 5000,
-    greetingTimeout: 5000,
-  });
+export const resendTransport = {
+  createClient(apiKey: string): ResendClientLike {
+    return new Resend(apiKey) as unknown as ResendClientLike;
+  },
+};
+
+export function isResendConfigured(): boolean {
+  return Boolean(env.resend.apiKey && env.resend.fromEmail);
 }
 
 export async function checkMailerHealth(): Promise<MailerHealthReport> {
-  const transporter = createTransporter();
-  if (!transporter) {
+  if (!isResendConfigured()) {
     return {
       status: 'not_configured',
       message:
-        'SMTP credentials (SMTP_HOST, SMTP_USER, SMTP_PASS) are missing. Approval & notification emails cannot be dispatched until configured.',
+        'Resend email credentials (RESEND_API_KEY, RESEND_FROM_EMAIL) are missing. Approval & notification emails cannot be dispatched until configured.',
     };
   }
 
   try {
-    await transporter.verify();
+    const client = resendTransport.createClient(env.resend.apiKey);
+    const {error} = await client.domains.list();
+    if (error) {
+      if (error.name === 'restricted_api_key') {
+        return {
+          status: 'verified',
+          message: 'Resend API key verified (sending-only access) and ready.',
+        };
+      }
+      return {
+        status: 'error',
+        message: error.message || 'Resend API verification failed.',
+      };
+    }
     return {
       status: 'verified',
-      message: 'Nodemailer SMTP transport verified and ready.',
+      message: 'Resend API transport verified and ready.',
     };
   } catch (err) {
     const message =
-      err instanceof Error ? err.message : 'SMTP transport verification failed.';
+      err instanceof Error ? err.message : 'Resend transport verification failed.';
     return {
       status: 'error',
       message,
     };
   }
-}
-
-export interface EmailSendResult {
-  sent: boolean;
-  messageId?: string;
-  error?: string;
 }
 
 export async function sendTransactionalEmail(params: {
@@ -68,30 +89,39 @@ export async function sendTransactionalEmail(params: {
   html: string;
   text: string;
 }): Promise<EmailSendResult> {
-  const transporter = createTransporter();
-  if (!transporter) {
+  if (!isResendConfigured()) {
     return {
       sent: false,
-      error: 'SMTP transport is not configured on the server.',
+      error:
+        'Resend email service is not configured on the server (RESEND_API_KEY and RESEND_FROM_EMAIL required).',
     };
   }
 
   try {
-    const info = await transporter.sendMail({
-      from: env.smtp.from || env.smtp.user,
+    const client = resendTransport.createClient(env.resend.apiKey);
+    const {data, error} = await client.emails.send({
+      from: env.resend.fromEmail,
       to: params.to,
       subject: params.subject,
       html: params.html,
       text: params.text,
     });
+
+    if (error) {
+      return {
+        sent: false,
+        error: error.message || `Resend delivery failed (${error.name || 'unknown_error'}).`,
+      };
+    }
+
     return {
       sent: true,
-      messageId: info.messageId,
+      messageId: data?.id,
     };
   } catch (err) {
     return {
       sent: false,
-      error: err instanceof Error ? err.message : 'Failed to send email via SMTP.',
+      error: err instanceof Error ? err.message : 'Failed to send email via Resend.',
     };
   }
 }

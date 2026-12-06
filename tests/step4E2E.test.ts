@@ -7,8 +7,8 @@ import cookieParser from 'cookie-parser';
 import express from 'express';
 import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
-import nodemailer from 'nodemailer';
 import {env} from '../backend/config/env.ts';
+import {resendTransport} from '../backend/config/mailer.ts';
 import {globalErrorHandler, notFoundApiHandler} from '../backend/middleware/errorHandler.ts';
 import {Attendance} from '../backend/models/Attendance.ts';
 import {AuditLog} from '../backend/models/AuditLog.ts';
@@ -313,7 +313,7 @@ async function setupFullE2EHarness(t: test.TestContext) {
     jwtSecret: env.jwtSecret,
     adminBootstrapKey: env.adminBootstrapKey,
     cloudinary: {...env.cloudinary},
-    smtp: {...env.smtp},
+    resend: {...env.resend},
     dataGovIn: {...env.dataGovIn},
   };
 
@@ -322,9 +322,8 @@ async function setupFullE2EHarness(t: test.TestContext) {
   env.cloudinary.cloudName = 'e2e-mock-cloud';
   env.cloudinary.apiKey = 'e2e-mock-key';
   env.cloudinary.apiSecret = 'e2e-mock-secret';
-  env.smtp.host = 'smtp.e2e.local';
-  env.smtp.user = 'noreply@volunteerly.local';
-  env.smtp.pass = 'mock-pass';
+  env.resend.apiKey = 're_e2e_mock_key_123456';
+  env.resend.fromEmail = 'onboarding@resend.dev';
   env.dataGovIn.apiKey = '';
   env.dataGovIn.mcaResourceId = '';
 
@@ -762,11 +761,26 @@ async function setupFullE2EHarness(t: test.TestContext) {
     return origFetch(input, init);
   }) as typeof fetch;
 
-  t.mock.method(nodemailer, 'createTransport', () => ({
-    verify: async () => true,
-    sendMail: async (mail: {to: string; subject: string; text: string; html: string}) => {
-      sentEmails.push(mail);
-      return {messageId: `mock-msg-${sentEmails.length}`};
+  t.mock.method(resendTransport, 'createClient', () => ({
+    domains: {
+      list: async () => ({data: [], error: null}),
+    },
+    emails: {
+      send: async (mail: {
+        from: string;
+        to: string | string[];
+        subject: string;
+        text: string;
+        html: string;
+      }) => {
+        sentEmails.push({
+          to: Array.isArray(mail.to) ? mail.to.join(',') : mail.to,
+          subject: mail.subject,
+          text: mail.text,
+          html: mail.html,
+        });
+        return {data: {id: `mock-msg-${sentEmails.length}`}, error: null};
+      },
     },
   }));
 
@@ -801,7 +815,7 @@ async function setupFullE2EHarness(t: test.TestContext) {
     env.jwtSecret = origEnvSnapshot.jwtSecret;
     env.adminBootstrapKey = origEnvSnapshot.adminBootstrapKey;
     env.cloudinary = origEnvSnapshot.cloudinary;
-    env.smtp = origEnvSnapshot.smtp;
+    env.resend = origEnvSnapshot.resend;
     env.dataGovIn = origEnvSnapshot.dataGovIn;
   };
 

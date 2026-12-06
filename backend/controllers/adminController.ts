@@ -3,7 +3,7 @@ import type {Response} from 'express';
 import mongoose from 'mongoose';
 import {fetchPrivateDocumentBuffer} from '../config/cloudinary.ts';
 import {env} from '../config/env.ts';
-import {sendTransactionalEmail} from '../config/mailer.ts';
+import {isResendConfigured, sendTransactionalEmail} from '../config/mailer.ts';
 import type {AuthenticatedRequest} from '../middleware/auth.ts';
 import {AuditLog} from '../models/AuditLog.ts';
 import {NgoProfile} from '../models/NgoProfile.ts';
@@ -702,7 +702,7 @@ export async function approveApplication(
     success: true,
     message: emailDelivery.sent
       ? `${roleLabel} approved and temporary credentials sent via email.`
-      : `${roleLabel} approved with ID ${uniquePlatformId}, but Nodemailer email delivery failed (${emailDelivery.error}). Resolve SMTP configuration and click Reissue Temporary Password.`,
+      : `${roleLabel} approved with ID ${uniquePlatformId}, but Resend email delivery failed (${emailDelivery.error}). Resolve Resend email configuration and click Reissue Temporary Password.`,
     uniquePlatformId,
     tempPasswordExpiresAt,
     emailDelivery,
@@ -942,6 +942,35 @@ export async function reissueTempPassword(
     return;
   }
 
+  if (!isResendConfigured()) {
+    const emailDelivery = {
+      sent: false,
+      error:
+        'Resend email service is not configured on the server (RESEND_API_KEY and RESEND_FROM_EMAIL required).',
+    };
+    await AuditLog.create({
+      actorUserId: req.authUser!._id,
+      actorRole: 'admin',
+      action: 'TEMP_PASSWORD_REISSUE_FAILED',
+      targetUserId: user._id,
+      details: {
+        uniquePlatformId: user.uniquePlatformId,
+        emailSent: false,
+        emailError: emailDelivery.error,
+        credentialsPreserved: true,
+      },
+      ipAddress: req.ip || '',
+    });
+    res.status(503).json({
+      success: false,
+      error:
+        'Resend email service is not configured on the server. Temporary password was not reissued and existing credentials remain active.',
+      credentialsPreserved: true,
+      emailDelivery,
+    });
+    return;
+  }
+
   let recipientName = user.email;
   if (user.role === 'student') {
     const p = await StudentProfile.findOne({userId: user._id});
@@ -954,15 +983,6 @@ export async function reissueTempPassword(
   const temporaryPassword = generateTemporaryPassword(12);
   const tempPasswordHash = await bcrypt.hash(temporaryPassword, 12);
   const tempPasswordExpiresAt = new Date(Date.now() + TEMP_PASSWORD_TTL_MS);
-
-  // Invalidate any prior temporary, permanent credentials, or active JWT sessions
-  user.passwordHash = null;
-  user.tempPasswordHash = tempPasswordHash;
-  user.tempPasswordExpiresAt = tempPasswordExpiresAt;
-  user.tempPasswordUsed = false;
-  user.mustChangePassword = true;
-  user.tokenVersion = Number(user.tokenVersion ?? 0) + 1;
-  await user.save();
 
   const roleLabel =
     user.role === 'student' ? 'Student Volunteer' : 'NGO Organizer';
@@ -981,13 +1001,46 @@ export async function reissueTempPassword(
     ...emailPayload,
   });
 
+  if (!emailDelivery.sent) {
+    await AuditLog.create({
+      actorUserId: req.authUser!._id,
+      actorRole: 'admin',
+      action: 'TEMP_PASSWORD_REISSUE_FAILED',
+      targetUserId: user._id,
+      details: {
+        uniquePlatformId: user.uniquePlatformId,
+        emailSent: false,
+        emailError: emailDelivery.error || null,
+        credentialsPreserved: true,
+      },
+      ipAddress: req.ip || '',
+    });
+
+    res.status(502).json({
+      success: false,
+      error: `Temporary password was not reissued because email delivery failed (${emailDelivery.error}). Existing credentials remain active.`,
+      credentialsPreserved: true,
+      emailDelivery,
+    });
+    return;
+  }
+
+  // Only invalidate prior credentials and active JWT sessions after Resend confirms delivery
+  user.passwordHash = null;
+  user.tempPasswordHash = tempPasswordHash;
+  user.tempPasswordExpiresAt = tempPasswordExpiresAt;
+  user.tempPasswordUsed = false;
+  user.mustChangePassword = true;
+  user.tokenVersion = Number(user.tokenVersion ?? 0) + 1;
+  await user.save();
+
   await Notification.create({
     recipientUserId: user._id,
     title: 'Temporary Password Reissued',
     message: `An administrator reissued a 48-hour single-use temporary password for ${user.uniquePlatformId || user.email}. Previous temporary credentials have been invalidated.`,
     type: 'verification',
-    emailSent: emailDelivery.sent,
-    emailError: emailDelivery.error || null,
+    emailSent: true,
+    emailError: null,
     relatedEntityId: String(user._id),
   });
 
@@ -999,17 +1052,17 @@ export async function reissueTempPassword(
     details: {
       uniquePlatformId: user.uniquePlatformId,
       tempPasswordExpiresAt,
-      emailSent: emailDelivery.sent,
-      emailError: emailDelivery.error || null,
+      emailSent: true,
+      messageId: emailDelivery.messageId || null,
+      emailError: null,
     },
     ipAddress: req.ip || '',
   });
 
   res.status(200).json({
     success: true,
-    message: emailDelivery.sent
-      ? 'Fresh 48-hour single-use temporary password sent via email (previous credentials invalidated).'
-      : `Temporary password regenerated and previous credentials invalidated, but email dispatch failed (${emailDelivery.error}).`,
+    message:
+      'Fresh 48-hour single-use temporary password sent via email (previous credentials invalidated).',
     tempPasswordExpiresAt,
     emailDelivery,
   });

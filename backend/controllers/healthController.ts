@@ -193,7 +193,7 @@ export async function getAdminHealthDiagnostics(
       jwtSecretConfigured: diagnostics.jwtSecretConfigured,
       adminBootstrapKeyConfigured: diagnostics.adminBootstrapKeyConfigured,
       cloudinaryConfigured: diagnostics.cloudinaryConfigured,
-      smtpConfigured: diagnostics.smtpConfigured,
+      resendConfigured: diagnostics.resendConfigured,
       dataGovInMcaConfigured: diagnostics.dataGovInMcaConfigured,
     },
   });

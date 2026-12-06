@@ -552,15 +552,15 @@ test('Task 7: getStudentProfile counts only verified present attendance hours', 
   }
 });
 
-test('Phase 3 (Sections 1 & 3): Startup errors and all configured secrets including SMTP username and certificate signing secret are redacted', () => {
+test('Phase 3 (Sections 1 & 3): Startup errors and all configured secrets including Resend API key and certificate signing secret are redacted', () => {
   const prev = {
     mongoUri: env.mongoUri,
     jwtSecret: env.jwtSecret,
     adminBootstrapKey: env.adminBootstrapKey,
     cloudKey: env.cloudinary.apiKey,
     cloudSecret: env.cloudinary.apiSecret,
-    smtpUser: env.smtp.user,
-    smtpPass: env.smtp.pass,
+    resendApiKey: env.resend.apiKey,
+    resendFromEmail: env.resend.fromEmail,
     dataGovKey: env.dataGovIn.apiKey,
     certSecret: process.env.CERTIFICATE_SIGNING_SECRET,
   };
@@ -570,14 +570,14 @@ test('Phase 3 (Sections 1 & 3): Startup errors and all configured secrets includ
   env.adminBootstrapKey = 'bootstrap-key-secret-value';
   env.cloudinary.apiKey = 'cloud-key-secret-value';
   env.cloudinary.apiSecret = 'cloud-api-secret-value';
-  env.smtp.user = 'smtp-mailer-account@volunteerly.org';
-  env.smtp.pass = 'smtp-pass-secret-value';
+  env.resend.apiKey = 're_test_secret_resend_key_value_999';
+  env.resend.fromEmail = 'onboarding@resend.dev';
   env.dataGovIn.apiKey = 'datagov-secret-value';
   process.env.CERTIFICATE_SIGNING_SECRET = 'cert-signing-secret-value';
 
   try {
     const rawStartup = new Error(
-      `Startup failed with uri=${env.mongoUri} smtp=${env.smtp.user}:${env.smtp.pass} ` +
+      `Startup failed with uri=${env.mongoUri} resend=${env.resend.apiKey} ` +
         `jwt=${env.jwtSecret} boot=${env.adminBootstrapKey} ckey=${env.cloudinary.apiKey} ` +
         `csec=${env.cloudinary.apiSecret} dg=${env.dataGovIn.apiKey} ` +
         `csig=${process.env.CERTIFICATE_SIGNING_SECRET} url=smtps://user9:pass9@smtp.mail.test`
@@ -594,8 +594,7 @@ test('Phase 3 (Sections 1 & 3): Startup errors and all configured secrets includ
       env.adminBootstrapKey,
       env.cloudinary.apiKey,
       env.cloudinary.apiSecret,
-      env.smtp.user,
-      env.smtp.pass,
+      env.resend.apiKey,
       env.dataGovIn.apiKey,
       process.env.CERTIFICATE_SIGNING_SECRET,
       'pass9',
@@ -610,8 +609,8 @@ test('Phase 3 (Sections 1 & 3): Startup errors and all configured secrets includ
     env.adminBootstrapKey = prev.adminBootstrapKey;
     env.cloudinary.apiKey = prev.cloudKey;
     env.cloudinary.apiSecret = prev.cloudSecret;
-    env.smtp.user = prev.smtpUser;
-    env.smtp.pass = prev.smtpPass;
+    env.resend.apiKey = prev.resendApiKey;
+    env.resend.fromEmail = prev.resendFromEmail;
     env.dataGovIn.apiKey = prev.dataGovKey;
     if (prev.certSecret === undefined) {
       delete process.env.CERTIFICATE_SIGNING_SECRET;
@@ -625,18 +624,16 @@ test('Phase 3 (Section 2): Public /api/health hides internal diagnostics while /
   const prev = {
     mongoUri: env.mongoUri,
     jwtSecret: env.jwtSecret,
-    smtpUser: env.smtp.user,
-    smtpPass: env.smtp.pass,
-    smtpHost: env.smtp.host,
+    resendApiKey: env.resend.apiKey,
+    resendFromEmail: env.resend.fromEmail,
     readyStateDesc: Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState'),
     nameDesc: Object.getOwnPropertyDescriptor(mongoose.connection, 'name'),
   };
 
   env.mongoUri = '';
   env.jwtSecret = 'admin-health-test-jwt-secret-123456';
-  env.smtp.host = '';
-  env.smtp.user = 'secret-smtp-user@example.org';
-  env.smtp.pass = 'secret-smtp-pass-999';
+  env.resend.apiKey = '';
+  env.resend.fromEmail = '';
 
   const adminId = new mongoose.Types.ObjectId();
   const studentId = new mongoose.Types.ObjectId();
@@ -675,8 +672,7 @@ test('Phase 3 (Section 2): Public /api/health hides internal diagnostics while /
     assert.ok(!('security' in pubJson));
     assert.ok(!pubText.includes('internal_secret_db_name'));
     assert.ok(!pubText.includes('MONGODB_URI'));
-    assert.ok(!pubText.includes('SMTP_PASS'));
-    assert.ok(!pubText.includes('secret-smtp-user'));
+    assert.ok(!pubText.includes('RESEND_API_KEY'));
     assert.ok(!pubText.includes('readyState'));
 
     // 2. Admin health requires admin authentication
@@ -703,16 +699,13 @@ test('Phase 3 (Section 2): Public /api/health hides internal diagnostics while /
     const adminText = await adminRes.text();
     const adminJson = JSON.parse(adminText) as {configuration?: Record<string, boolean>};
     assert.equal(adminJson.configuration?.jwtSecretConfigured, true);
-    assert.ok(!adminText.includes('secret-smtp-user'));
-    assert.ok(!adminText.includes('secret-smtp-pass'));
     assert.ok(!adminText.includes('internal_secret_db_name'));
   } finally {
     await srv.close();
     env.mongoUri = prev.mongoUri;
     env.jwtSecret = prev.jwtSecret;
-    env.smtp.user = prev.smtpUser;
-    env.smtp.pass = prev.smtpPass;
-    env.smtp.host = prev.smtpHost;
+    env.resend.apiKey = prev.resendApiKey;
+    env.resend.fromEmail = prev.resendFromEmail;
     if (prev.readyStateDesc) {
       Object.defineProperty(mongoose.connection, 'readyState', prev.readyStateDesc);
     }

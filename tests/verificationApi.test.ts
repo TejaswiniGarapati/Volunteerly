@@ -178,14 +178,15 @@ async function setupIsolatedHarness(t: test.TestContext) {
     jwtSecret: env.jwtSecret,
     cloudinary: {...env.cloudinary},
     dataGovIn: {...env.dataGovIn},
-    smtpHost: env.smtp.host,
+    resend: {...env.resend},
   };
 
   env.jwtSecret = 'isolated_test_jwt_secret_key_for_verification_suite';
   env.cloudinary.cloudName = 'test-cloud';
   env.cloudinary.apiKey = 'test-key';
   env.cloudinary.apiSecret = 'test-secret';
-  env.smtp.host = ''; // Keep transactional mailer non-networked during isolated API tests
+  env.resend.apiKey = ''; // Keep transactional mailer non-networked during isolated API tests
+  env.resend.fromEmail = '';
 
   // Mock Mongoose static operations in memory (zero calls to live MongoDB Atlas)
   t.mock.method(User, 'exists', async (filter: Record<string, unknown>) => {
@@ -378,7 +379,7 @@ async function setupIsolatedHarness(t: test.TestContext) {
     env.cloudinary.apiSecret = origEnvSnapshot.cloudinary.apiSecret;
     env.dataGovIn.apiKey = origEnvSnapshot.dataGovIn.apiKey;
     env.dataGovIn.mcaResourceId = origEnvSnapshot.dataGovIn.mcaResourceId;
-    env.smtp.host = origEnvSnapshot.smtpHost;
+    env.resend = origEnvSnapshot.resend;
   };
 
   return {

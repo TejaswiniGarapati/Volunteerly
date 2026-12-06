@@ -12,8 +12,8 @@ function collectConfiguredSecrets(): string[] {
     env.adminBootstrapKey,
     env.cloudinary.apiSecret,
     env.cloudinary.apiKey,
-    env.smtp.pass,
-    env.smtp.user,
+    env.resend.apiKey,
+    process.env.RESEND_API_KEY?.trim() || '',
     env.dataGovIn.apiKey,
   ];
   return [...new Set(candidates)]
