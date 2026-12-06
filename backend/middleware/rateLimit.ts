@@ -104,6 +104,18 @@ export function createGmailOAuthSetupLimiter(overrides: {
   });
 }
 
+export function createAdminTestEmailLimiter(overrides: {
+  windowMs?: number;
+  limit?: number;
+} = {}): RateLimitRequestHandler {
+  return createJsonRateLimiter({
+    windowMs: overrides.windowMs ?? 15 * 60 * 1000,
+    limit: overrides.limit ?? 5,
+    message:
+      'Too many admin test email requests from this IP. Please try again later.',
+  });
+}
+
 export const {
   adminBootstrapLimiter,
   loginLimiter,
@@ -115,3 +127,4 @@ export const {
 export const certificateVerifyLimiter = createCertificateVerifyLimiter();
 export const healthCheckLimiter = createHealthCheckLimiter();
 export const gmailOAuthSetupLimiter = createGmailOAuthSetupLimiter();
+export const adminTestEmailLimiter = createAdminTestEmailLimiter();

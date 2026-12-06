@@ -3,8 +3,15 @@ import type {Response} from 'express';
 import mongoose from 'mongoose';
 import {fetchPrivateDocumentBuffer} from '../config/cloudinary.ts';
 import {env} from '../config/env.ts';
-import {isMailerConfigured, sendTransactionalEmail} from '../config/mailer.ts';
+import {
+  checkMailerHealth,
+  getActiveMailerProvider,
+  isGmailConfigured,
+  isMailerConfigured,
+  sendTransactionalEmail,
+} from '../config/mailer.ts';
 import type {AuthenticatedRequest} from '../middleware/auth.ts';
+import {sanitizeLogText} from '../middleware/errorHandler.ts';
 import {AuditLog} from '../models/AuditLog.ts';
 import {NgoProfile} from '../models/NgoProfile.ts';
 import {Notification} from '../models/Notification.ts';
@@ -38,7 +45,7 @@ import {
   runVerificationByAdapter,
 } from '../services/verification/verificationOrchestrator.ts';
 import type {VerificationAdapterKey} from '../services/verification/types.ts';
-import {assertPlainString, optionalPlainString} from '../utils/sanitize.ts';
+import {assertPlainString, escapeHtml, optionalPlainString} from '../utils/sanitize.ts';
 
 const MANUAL_NGO_SOURCES = new Set<VerificationSource>([
   'MCA',
@@ -1277,5 +1284,211 @@ export async function updateNgoSignatoryAuthorization(
       certificateIssuanceAuthorized: ngoProfile.certificateIssuanceAuthorized,
       signatoryUpdatedAt: ngoProfile.signatoryUpdatedAt,
     },
+  });
+}
+
+const TEST_EMAIL_ALLOWED_KEYS = new Set(['to', 'subject', 'text']);
+const SINGLE_EMAIL_REGEX =
+  /^[^\s@,;<>()[\]\\"]+@[^\s@,;<>()[\]\\"]+\.[^\s@,;<>()[\]\\"]{2,}$/;
+const DEFAULT_TEST_EMAIL_SUBJECT = 'VOLUNTEERLY Gmail API Test';
+const DEFAULT_TEST_EMAIL_TEXT = 'This is a test email from VOLUNTEERLY.';
+const MAX_TEST_EMAIL_LENGTH = 254;
+const MAX_TEST_SUBJECT_LENGTH = 150;
+const MAX_TEST_TEXT_LENGTH = 2000;
+
+export async function sendAdminTestEmail(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  if (!req.authUser || req.authUser.role !== 'admin') {
+    res.status(403).json({
+      success: false,
+      error: 'Forbidden: administrator access required.',
+    });
+    return;
+  }
+
+  const rawBody = req.body;
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    res.status(400).json({
+      success: false,
+      error: 'Request body must be a JSON object.',
+    });
+    return;
+  }
+
+  const body = rawBody as Record<string, unknown>;
+  const unexpectedKeys = Object.keys(body).filter(
+    (key) => !TEST_EMAIL_ALLOWED_KEYS.has(key)
+  );
+  if (unexpectedKeys.length > 0) {
+    res.status(400).json({
+      success: false,
+      error: `Unexpected request field(s): ${unexpectedKeys.join(', ')}. Only 'to', 'subject', and 'text' are allowed.`,
+    });
+    return;
+  }
+
+  if (typeof body.to !== 'string') {
+    res.status(400).json({
+      success: false,
+      error: 'Recipient email (to) is required and must be a single email string.',
+    });
+    return;
+  }
+
+  if (/[\r\n\0]/.test(body.to)) {
+    res.status(400).json({
+      success: false,
+      error: 'Recipient email (to) contains invalid control characters.',
+    });
+    return;
+  }
+
+  const to = body.to.trim();
+  if (!to) {
+    res.status(400).json({
+      success: false,
+      error: 'Recipient email (to) is required.',
+    });
+    return;
+  }
+
+  if (
+    to.length > MAX_TEST_EMAIL_LENGTH ||
+    /[,;\s<>]/.test(to) ||
+    !SINGLE_EMAIL_REGEX.test(to)
+  ) {
+    res.status(400).json({
+      success: false,
+      error: 'Recipient email (to) must be a single valid email address.',
+    });
+    return;
+  }
+
+  let subject = DEFAULT_TEST_EMAIL_SUBJECT;
+  if (body.subject !== undefined) {
+    if (typeof body.subject !== 'string') {
+      res.status(400).json({
+        success: false,
+        error: 'Subject must be a plain string.',
+      });
+      return;
+    }
+    if (/[\r\n\0]/.test(body.subject)) {
+      res.status(400).json({
+        success: false,
+        error: 'Subject contains invalid control characters.',
+      });
+      return;
+    }
+    const trimmedSubject = body.subject.trim();
+    if (trimmedSubject.length > MAX_TEST_SUBJECT_LENGTH) {
+      res.status(400).json({
+        success: false,
+        error: `Subject must not exceed ${MAX_TEST_SUBJECT_LENGTH} characters.`,
+      });
+      return;
+    }
+    if (trimmedSubject) {
+      subject = trimmedSubject;
+    }
+  }
+
+  let text = DEFAULT_TEST_EMAIL_TEXT;
+  if (body.text !== undefined) {
+    if (typeof body.text !== 'string') {
+      res.status(400).json({
+        success: false,
+        error: 'Text body must be a plain string.',
+      });
+      return;
+    }
+    if (body.text.includes('\0')) {
+      res.status(400).json({
+        success: false,
+        error: 'Text body contains invalid null characters.',
+      });
+      return;
+    }
+    const trimmedText = body.text.trim();
+    if (trimmedText.length > MAX_TEST_TEXT_LENGTH) {
+      res.status(400).json({
+        success: false,
+        error: `Text body must not exceed ${MAX_TEST_TEXT_LENGTH} characters.`,
+      });
+      return;
+    }
+    if (trimmedText) {
+      text = trimmedText;
+    }
+  }
+
+  // Strictly enforce Gmail API as active provider — never silently fall back to Resend.
+  const activeProvider = getActiveMailerProvider();
+  if (activeProvider !== 'gmail_api' || !isGmailConfigured()) {
+    res.status(503).json({
+      success: false,
+      sent: false,
+      provider: activeProvider,
+      error:
+        'Gmail API is not active or fully configured on the server. Refusing to fall back to another email provider for this test endpoint.',
+    });
+    return;
+  }
+
+  const healthReport = await checkMailerHealth();
+  if (
+    healthReport.provider !== 'gmail_api' ||
+    !healthReport.accessTokenObtained ||
+    healthReport.status !== 'verified'
+  ) {
+    res.status(502).json({
+      success: false,
+      sent: false,
+      provider: 'gmail_api',
+      error: sanitizeLogText(
+        healthReport.message || 'Gmail API OAuth authentication check failed.'
+      ),
+    });
+    return;
+  }
+
+  // Re-verify active provider immediately before dispatch
+  if (getActiveMailerProvider() !== 'gmail_api' || !isGmailConfigured()) {
+    res.status(503).json({
+      success: false,
+      sent: false,
+      provider: getActiveMailerProvider(),
+      error: 'Gmail API became unavailable before sending.',
+    });
+    return;
+  }
+
+  const html = `<p>${escapeHtml(text).replace(/\r?\n/g, '<br />')}</p>`;
+  const delivery = await sendTransactionalEmail({
+    to,
+    subject,
+    text,
+    html,
+  });
+
+  if (!delivery.sent || !delivery.messageId) {
+    res.status(502).json({
+      success: false,
+      sent: false,
+      provider: 'gmail_api',
+      error: sanitizeLogText(
+        delivery.error || 'Failed to send test email via Gmail API.'
+      ),
+    });
+    return;
+  }
+
+  res.status(200).json({
+    success: true,
+    sent: true,
+    provider: 'gmail_api',
+    messageId: delivery.messageId,
   });
 }
