@@ -219,6 +219,60 @@ export interface BootstrapStatusResponse {
   jwtSecretConfigured: boolean;
 }
 
+const DEFAULT_PRODUCTION_API_BASE_URL = 'https://volunteerly-backend.onrender.com';
+
+interface ViteImportMetaEnv {
+  VITE_API_BASE_URL?: string;
+  PROD?: boolean;
+  MODE?: string;
+}
+
+function readViteMetaEnv(): ViteImportMetaEnv | undefined {
+  return (import.meta as ImportMeta & {env?: ViteImportMetaEnv}).env;
+}
+
+export function normalizeApiBaseUrl(rawBaseUrl?: string | null): string {
+  const trimmed = String(rawBaseUrl || '').trim();
+  if (!trimmed) {
+    return '';
+  }
+  const withoutTrailingSlashes = trimmed.replace(/\/+$/, '');
+  return withoutTrailingSlashes.replace(/\/api$/i, '');
+}
+
+export function resolveApiBaseUrl(overrideEnv?: ViteImportMetaEnv): string {
+  const metaEnv = overrideEnv ?? readViteMetaEnv();
+  const configured = normalizeApiBaseUrl(metaEnv?.VITE_API_BASE_URL);
+  if (configured) {
+    return configured;
+  }
+  if (metaEnv?.PROD || metaEnv?.MODE === 'production') {
+    return DEFAULT_PRODUCTION_API_BASE_URL;
+  }
+  return '';
+}
+
+export function buildApiUrl(path: string, overrideBaseUrl?: string): string {
+  if (/^https?:\/\//i.test(path)) {
+    return path;
+  }
+  const baseUrl =
+    overrideBaseUrl !== undefined
+      ? normalizeApiBaseUrl(overrideBaseUrl)
+      : resolveApiBaseUrl();
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  if (!baseUrl) {
+    return normalizedPath;
+  }
+  if (
+    baseUrl.toLowerCase().endsWith('/api') &&
+    normalizedPath.toLowerCase().startsWith('/api/')
+  ) {
+    return `${baseUrl}${normalizedPath.slice(4)}`;
+  }
+  return `${baseUrl}${normalizedPath}`;
+}
+
 async function parseApiResponse<T>(response: Response): Promise<T> {
   const payload = await response.json().catch(() => null);
   if (!response.ok) {
@@ -231,13 +285,14 @@ async function parseApiResponse<T>(response: Response): Promise<T> {
   return payload as T;
 }
 
-async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+  const targetUrl = buildApiUrl(path);
   try {
-    return await fetch(input, init);
+    return await fetch(targetUrl, init);
   } catch (err) {
     const rawMsg = err instanceof Error ? err.message : 'Network error';
     throw new Error(
-      `Network connection error (${rawMsg}). Ensure the backend server is running and the uploaded file is local and under 5 MB.`
+      `Network connection error (${rawMsg}). Ensure the backend server is reachable and any uploaded file is local and under 5 MB.`
     );
   }
 }
@@ -328,7 +383,7 @@ export async function login(params: {
   token: string;
   user: AuthUser;
 }> {
-  const res = await fetch('/api/auth/login', {
+  const res = await apiFetch('/api/auth/login', {
     method: 'POST',
     credentials: 'include',
     headers: {'Content-Type': 'application/json'},
@@ -347,7 +402,7 @@ export async function changePassword(
   token: string;
   user: AuthUser;
 }> {
-  const res = await fetch('/api/auth/change-password', {
+  const res = await apiFetch('/api/auth/change-password', {
     method: 'POST',
     credentials: 'include',
     headers: {
@@ -365,7 +420,7 @@ export async function fetchMe(token: string | null): Promise<{
   user: AuthUser;
   profile: StudentProfileDto | NgoProfileDto | null;
 }> {
-  const res = await fetch('/api/auth/me', {
+  const res = await apiFetch('/api/auth/me', {
     method: 'GET',
     credentials: 'include',
     headers: {
@@ -377,7 +432,7 @@ export async function fetchMe(token: string | null): Promise<{
 }
 
 export async function logout(token: string | null): Promise<void> {
-  await fetch('/api/auth/logout', {
+  await apiFetch('/api/auth/logout', {
     method: 'POST',
     credentials: 'include',
     headers: authHeaders(token),
@@ -398,7 +453,7 @@ export async function fetchAdminVerifications(
   const params = new URLSearchParams({role, status});
   if (options?.page) params.set('page', String(options.page));
   if (options?.limit) params.set('limit', String(options.limit));
-  const res = await fetch(`/api/admin/verifications?${params.toString()}`, {
+  const res = await apiFetch(`/api/admin/verifications?${params.toString()}`, {
     method: 'GET',
     credentials: 'include',
     headers: authHeaders(token),
@@ -411,7 +466,7 @@ export async function fetchAdminDocumentBlob(
   userId: string,
   docId: string
 ): Promise<{blobUrl: string; contentType: string}> {
-  const res = await fetch(
+  const res = await apiFetch(
     `/api/admin/verifications/${encodeURIComponent(userId)}/documents/${encodeURIComponent(docId)}/preview`,
     {
       method: 'GET',
@@ -484,7 +539,7 @@ export async function recordNgoVerificationLog(
     adminRemarks: string;
   }
 ): Promise<{success: boolean; message: string; verificationLog: VerificationLogDto}> {
-  const res = await fetch(
+  const res = await apiFetch(
     `/api/admin/verifications/${encodeURIComponent(userId)}/ngo-log`,
     {
       method: 'POST',
@@ -509,7 +564,7 @@ export async function approveApplication(
   tempPasswordExpiresAt: string;
   emailDelivery: EmailDeliveryStatus;
 }> {
-  const res = await fetch(
+  const res = await apiFetch(
     `/api/admin/verifications/${encodeURIComponent(userId)}/approve`,
     {
       method: 'PATCH',
@@ -529,7 +584,7 @@ export async function rejectApplication(
   message: string;
   emailDelivery: EmailDeliveryStatus;
 }> {
-  const res = await fetch(
+  const res = await apiFetch(
     `/api/admin/verifications/${encodeURIComponent(userId)}/reject`,
     {
       method: 'PATCH',
@@ -553,7 +608,7 @@ export async function requestAdditionalDocuments(
   message: string;
   emailDelivery: EmailDeliveryStatus;
 }> {
-  const res = await fetch(
+  const res = await apiFetch(
     `/api/admin/verifications/${encodeURIComponent(userId)}/request-documents`,
     {
       method: 'PATCH',
@@ -577,7 +632,7 @@ export async function reissueTempPassword(
   tempPasswordExpiresAt: string;
   emailDelivery: EmailDeliveryStatus;
 }> {
-  const res = await fetch(
+  const res = await apiFetch(
     `/api/admin/verifications/${encodeURIComponent(userId)}/reissue-temp-password`,
     {
       method: 'POST',
@@ -652,7 +707,7 @@ export async function fetchAdminAuditLogs(
   if (options?.startDate) params.set('startDate', options.startDate);
   if (options?.endDate) params.set('endDate', options.endDate);
   const qs = params.toString();
-  const res = await fetch(`/api/admin/audit-logs${qs ? `?${qs}` : ''}`, {
+  const res = await apiFetch(`/api/admin/audit-logs${qs ? `?${qs}` : ''}`, {
     method: 'GET',
     credentials: 'include',
     headers: authHeaders(token),

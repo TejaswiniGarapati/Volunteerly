@@ -44,6 +44,7 @@ async function startServer(): Promise<void> {
       res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,PUT,DELETE,OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
     }
     if (req.method === 'OPTIONS') {
       res.status(204).end();

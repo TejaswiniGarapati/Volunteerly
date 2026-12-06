@@ -20,12 +20,31 @@ function parseCanonicalOrigin(raw: string): string | null {
   }
 }
 
+const DEFAULT_ALLOWED_FRONTEND_ORIGINS = new Set([
+  'https://volunteerly-sand.vercel.app',
+]);
+
+function getConfiguredAllowedOrigins(): Set<string> {
+  const origins = new Set<string>(DEFAULT_ALLOWED_FRONTEND_ORIGINS);
+  const appOrigin = parseCanonicalOrigin(env.appUrl);
+  if (appOrigin) {
+    origins.add(appOrigin);
+  }
+  const extraRaw = process.env.CORS_ALLOWED_ORIGINS || '';
+  for (const part of extraRaw.split(',')) {
+    const parsed = parseCanonicalOrigin(part);
+    if (parsed) {
+      origins.add(parsed);
+    }
+  }
+  return origins;
+}
+
 export function isAllowedOrigin(origin: string, req?: Request): boolean {
   const normalizedOrigin = parseCanonicalOrigin(origin);
   if (!normalizedOrigin) return false;
 
-  const configuredOrigin = parseCanonicalOrigin(env.appUrl);
-  if (configuredOrigin && normalizedOrigin === configuredOrigin) {
+  if (getConfiguredAllowedOrigins().has(normalizedOrigin)) {
     return true;
   }
 
