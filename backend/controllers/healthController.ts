@@ -4,8 +4,7 @@ import {connectMongoDB, getMongoHealth} from '../config/db.ts';
 import {env, getEnvDiagnostics} from '../config/env.ts';
 import {
   checkMailerHealth,
-  isGmailConfigured,
-  isResendConfigured,
+  type MailerProvider,
 } from '../config/mailer.ts';
 import type {AuthenticatedRequest} from '../middleware/auth.ts';
 import {sanitizeLogText} from '../middleware/errorHandler.ts';
@@ -23,7 +22,14 @@ interface PublicHealthPayload {
   services: {
     mongodb: {status: PublicServiceState};
     cloudinary: {status: 'ready' | 'unavailable'};
-    mailer: {status: 'ready' | 'unavailable'};
+    mailer: {
+      status: 'ready' | 'unavailable';
+      provider: MailerProvider;
+      configured: boolean;
+      gmailConfigured: boolean;
+      resendConfigured: boolean;
+      accessTokenVerified?: boolean;
+    };
   };
 }
 
@@ -94,7 +100,16 @@ async function computePublicHealthPayload(): Promise<PublicHealthPayload> {
     services: {
       mongodb: {status: dbState},
       cloudinary: {status: storageState},
-      mailer: {status: emailState},
+      mailer: {
+        status: emailState,
+        provider: mailerReport.provider,
+        configured: mailerReport.configured,
+        gmailConfigured: mailerReport.gmailConfigured,
+        resendConfigured: mailerReport.resendConfigured,
+        ...(mailerReport.provider === 'gmail_api'
+          ? {accessTokenVerified: Boolean(mailerReport.accessTokenObtained)}
+          : {}),
+      },
     },
   };
 }
@@ -183,15 +198,14 @@ export async function getAdminHealthDiagnostics(
       },
       mailer: {
         status: emailState,
-        provider: isGmailConfigured()
-          ? 'gmail_api'
-          : isResendConfigured()
-            ? 'resend'
-            : 'none',
-        detail:
-          mailerReport.status === 'verified'
-            ? sanitizeLogText(mailerReport.message)
-            : sanitizeLogText(mailerReport.message),
+        provider: mailerReport.provider,
+        configured: mailerReport.configured,
+        gmailConfigured: mailerReport.gmailConfigured,
+        resendConfigured: mailerReport.resendConfigured,
+        ...(mailerReport.provider === 'gmail_api'
+          ? {accessTokenVerified: Boolean(mailerReport.accessTokenObtained)}
+          : {}),
+        detail: sanitizeLogText(mailerReport.message),
       },
       dataGovInMca: {
         status: diagnostics.dataGovInMcaConfigured ? 'ready' : 'unavailable',

@@ -9,11 +9,14 @@ import {
   GMAIL_SEND_SCOPE,
   buildGmailRawMessage,
   checkMailerHealth,
+  getActiveMailerProvider,
   gmailTransport,
   isGmailConfigured,
   isMailerConfigured,
+  resendTransport,
   sendTransactionalEmail,
 } from '../backend/config/mailer.ts';
+import {resetHealthCacheForTests} from '../backend/controllers/healthController.ts';
 import {signSessionToken} from '../backend/middleware/auth.ts';
 import {
   globalErrorHandler,
@@ -27,6 +30,7 @@ import {StudentProfile} from '../backend/models/StudentProfile.ts';
 import {User} from '../backend/models/User.ts';
 import adminRoutes from '../backend/routes/adminRoutes.ts';
 import authRoutes from '../backend/routes/authRoutes.ts';
+import healthRoutes from '../backend/routes/healthRoutes.ts';
 import {
   buildGmailAuthorizationUrl,
   exchangeAndVerifyGmailOAuthCode,
@@ -228,9 +232,13 @@ test('Gmail API mailer: checkMailerHealth verifies refresh token, scope, and sen
 
     const healthy = await checkMailerHealth();
     assert.equal(healthy.status, 'verified');
+    assert.equal(healthy.provider, 'gmail_api');
+    assert.equal(healthy.configured, true);
+    assert.equal(healthy.gmailConfigured, true);
+    assert.equal(healthy.accessTokenObtained, true);
     assert.match(healthy.message, /Gmail API OAuth 2\.0/);
 
-    // 2. Missing gmail.send scope
+    // 2. Missing gmail.send scope (access token WAS obtained, scope failed)
     t.mock.restoreAll();
     t.mock.method(gmailTransport, 'createOAuthClient', () => ({
       setCredentials() {},
@@ -247,6 +255,8 @@ test('Gmail API mailer: checkMailerHealth verifies refresh token, scope, and sen
 
     const wrongScope = await checkMailerHealth();
     assert.equal(wrongScope.status, 'error');
+    assert.equal(wrongScope.provider, 'gmail_api');
+    assert.equal(wrongScope.accessTokenObtained, true);
     assert.match(wrongScope.message, /gmail\.send/);
 
     // 3. Mismatched sender account
@@ -266,9 +276,11 @@ test('Gmail API mailer: checkMailerHealth verifies refresh token, scope, and sen
 
     const wrongAccount = await checkMailerHealth();
     assert.equal(wrongAccount.status, 'error');
+    assert.equal(wrongAccount.provider, 'gmail_api');
+    assert.equal(wrongAccount.accessTokenObtained, true);
     assert.match(wrongAccount.message, /GMAIL_SENDER_EMAIL/);
 
-    // 4. Refresh token error sanitizes secrets
+    // 4. Refresh token error sanitizes secrets and reports accessTokenObtained=false
     t.mock.restoreAll();
     t.mock.method(gmailTransport, 'createOAuthClient', () => ({
       setCredentials() {},
@@ -284,9 +296,211 @@ test('Gmail API mailer: checkMailerHealth verifies refresh token, scope, and sen
 
     const revoked = await checkMailerHealth();
     assert.equal(revoked.status, 'error');
+    assert.equal(revoked.provider, 'gmail_api');
+    assert.equal(revoked.accessTokenObtained, false);
     assert.equal(revoked.message.includes(env.gmail.clientSecret), false);
     assert.equal(revoked.message.includes(env.gmail.refreshToken), false);
   } finally {
+    env.gmail = prevGmail;
+    env.resend = prevResend;
+  }
+});
+
+test('Gmail API precedence & health diagnostics: gmail_api overrides Resend, verifies access token, and never leaks secrets', async (t) => {
+  resetHealthCacheForTests();
+  const prevJwt = env.jwtSecret;
+  const prevGmail = {...env.gmail};
+  const prevResend = {...env.resend};
+  const origReadyDesc = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState');
+
+  Object.defineProperty(mongoose.connection, 'readyState', {
+    get: () => 1,
+    configurable: true,
+  });
+
+  env.jwtSecret = 'gmail_health_precedence_secret_123456';
+  env.gmail = {
+    clientId: 'client-id-precedence',
+    clientSecret: 'GOCSPX-precedence-secret-999',
+    redirectUri: 'https://volunteerly-backend.onrender.com/api/auth/google/callback',
+    senderEmail: 'companycareprovider@gmail.com',
+    refreshToken: '1//0gPrecedenceRefreshToken999',
+  };
+  env.resend = {
+    apiKey: 're_precedence_fallback_key_999',
+    fromEmail: 'onboarding@resend.dev',
+  };
+
+  assert.equal(getActiveMailerProvider(), 'gmail_api');
+
+  let resendCalls = 0;
+  let gmailSendCalls = 0;
+  let gmailRefreshCalls = 0;
+
+  t.mock.method(resendTransport, 'createClient', () => ({
+    domains: {
+      list: async () => {
+        resendCalls += 1;
+        return {data: [], error: null};
+      },
+    },
+    emails: {
+      send: async () => {
+        resendCalls += 1;
+        return {data: {id: 're_should_not_send'}, error: null};
+      },
+    },
+  }));
+
+  t.mock.method(gmailTransport, 'createOAuthClient', () => ({
+    setCredentials(creds: {refresh_token?: string | null}) {
+      assert.equal(creds.refresh_token, '1//0gPrecedenceRefreshToken999');
+    },
+    async getAccessToken() {
+      gmailRefreshCalls += 1;
+      return {token: 'ya29.precedenceAccessToken999'};
+    },
+    async getTokenInfo() {
+      return {
+        email: 'companycareprovider@gmail.com',
+        scopes: [GMAIL_SEND_SCOPE],
+      };
+    },
+  }));
+
+  t.mock.method(gmailTransport, 'createGmailClient', () => ({
+    users: {
+      messages: {
+        async send() {
+          gmailSendCalls += 1;
+          return {data: {id: 'gmail_precedence_1'}};
+        },
+      },
+    },
+  }));
+
+  const adminId = new mongoose.Types.ObjectId();
+  t.mock.method(User, 'findById', async (id: unknown) => {
+    if (String(id) === String(adminId)) {
+      return {
+        _id: adminId,
+        role: 'admin',
+        status: 'approved',
+        mustChangePassword: false,
+        tokenVersion: 0,
+      };
+    }
+    return null;
+  });
+
+  const app = express();
+  app.use('/api/health', healthRoutes);
+  app.use('/api/admin', adminRoutes);
+  app.use('/api', notFoundApiHandler);
+  app.use(globalErrorHandler);
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const adminToken = signSessionToken({
+    userId: String(adminId),
+    role: 'admin',
+    scope: 'full',
+    tokenVersion: 0,
+  });
+
+  try {
+    // 1. Public /api/health reports provider='gmail_api' and accessTokenVerified=true safely
+    const pubRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(pubRes.status, 200);
+    const pubText = await pubRes.text();
+    const pubJson = JSON.parse(pubText) as {
+      services: {
+        mailer: {
+          status: string;
+          provider: string;
+          configured: boolean;
+          gmailConfigured: boolean;
+          resendConfigured: boolean;
+          accessTokenVerified?: boolean;
+        };
+      };
+    };
+    assert.equal(pubJson.services.mailer.status, 'ready');
+    assert.equal(pubJson.services.mailer.provider, 'gmail_api');
+    assert.equal(pubJson.services.mailer.configured, true);
+    assert.equal(pubJson.services.mailer.gmailConfigured, true);
+    assert.equal(pubJson.services.mailer.resendConfigured, true);
+    assert.equal(pubJson.services.mailer.accessTokenVerified, true);
+    assert.equal(resendCalls, 0);
+    assert.equal(gmailRefreshCalls, 1);
+
+    // Ensure no credentials, tokens, emails, or env var names leak into /api/health
+    for (const sensitive of [
+      env.gmail.clientSecret,
+      env.gmail.refreshToken,
+      env.gmail.senderEmail,
+      env.resend.apiKey,
+      env.resend.fromEmail,
+      'ya29.precedenceAccessToken999',
+      'GMAIL_REFRESH_TOKEN',
+      'RESEND_API_KEY',
+    ]) {
+      assert.equal(pubText.includes(sensitive), false);
+    }
+
+    // 2. Admin /api/admin/health also reports gmail_api + accessTokenVerified=true
+    const adminRes = await fetch(`${baseUrl}/api/admin/health`, {
+      headers: {Authorization: `Bearer ${adminToken}`},
+    });
+    assert.equal(adminRes.status, 200);
+    const adminText = await adminRes.text();
+    const adminJson = JSON.parse(adminText) as {
+      services: {
+        mailer: {
+          status: string;
+          provider: string;
+          configured: boolean;
+          gmailConfigured: boolean;
+          resendConfigured: boolean;
+          accessTokenVerified?: boolean;
+          detail: string;
+        };
+      };
+    };
+    assert.equal(adminJson.services.mailer.status, 'ready');
+    assert.equal(adminJson.services.mailer.provider, 'gmail_api');
+    assert.equal(adminJson.services.mailer.configured, true);
+    assert.equal(adminJson.services.mailer.accessTokenVerified, true);
+    assert.match(adminJson.services.mailer.detail, /Gmail API OAuth 2\.0/);
+    assert.equal(adminText.includes(env.gmail.refreshToken), false);
+    assert.equal(adminText.includes(env.gmail.clientSecret), false);
+    assert.equal(adminText.includes('ya29.precedenceAccessToken999'), false);
+
+    // 3. Mock transactional send uses Gmail API, never Resend
+    const sendRes = await sendTransactionalEmail({
+      to: 'tejaswinigopalgarapati@gmail.com',
+      subject: 'Precedence Test',
+      html: '<p>Hi</p>',
+      text: 'Hi',
+    });
+    assert.equal(sendRes.sent, true);
+    assert.equal(sendRes.messageId, 'gmail_precedence_1');
+    assert.equal(gmailSendCalls, 1);
+    assert.equal(resendCalls, 0);
+  } finally {
+    resetHealthCacheForTests();
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+    if (origReadyDesc) {
+      Object.defineProperty(mongoose.connection, 'readyState', origReadyDesc);
+    } else {
+      delete (mongoose.connection as unknown as {readyState?: number}).readyState;
+    }
+    env.jwtSecret = prevJwt;
     env.gmail = prevGmail;
     env.resend = prevResend;
   }

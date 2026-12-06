@@ -7,9 +7,15 @@ import {env} from './env.ts';
 export const GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
 
 export type MailerHealthStatus = 'verified' | 'not_configured' | 'error';
+export type MailerProvider = 'gmail_api' | 'resend' | 'none';
 
 export interface MailerHealthReport {
   status: MailerHealthStatus;
+  provider: MailerProvider;
+  configured: boolean;
+  gmailConfigured: boolean;
+  resendConfigured: boolean;
+  accessTokenObtained?: boolean;
   message: string;
 }
 
@@ -105,6 +111,16 @@ export function isMailerConfigured(): boolean {
   return isGmailConfigured() || isResendConfigured();
 }
 
+export function getActiveMailerProvider(): MailerProvider {
+  if (isGmailConfigured()) {
+    return 'gmail_api';
+  }
+  if (isResendConfigured()) {
+    return 'resend';
+  }
+  return 'none';
+}
+
 function sanitizeHeaderValue(value: string): string {
   return value.replace(/[\r\n]+/g, ' ').trim();
 }
@@ -182,6 +198,10 @@ function extractSafeGoogleError(err: unknown, fallback: string): string {
 }
 
 async function checkGmailHealth(): Promise<MailerHealthReport> {
+  const gmailConfigured = isGmailConfigured();
+  const resendConfigured = isResendConfigured();
+  let accessTokenObtained = false;
+
   try {
     const authClient = gmailTransport.createOAuthClient({
       clientId: env.gmail.clientId,
@@ -195,14 +215,26 @@ async function checkGmailHealth(): Promise<MailerHealthReport> {
     if (!accessToken) {
       return {
         status: 'error',
+        provider: 'gmail_api',
+        configured: gmailConfigured,
+        gmailConfigured,
+        resendConfigured,
+        accessTokenObtained: false,
         message: 'Gmail API OAuth token refresh returned an empty access token.',
       };
     }
+
+    accessTokenObtained = true;
 
     const tokenInfo = await authClient.getTokenInfo(accessToken);
     if (Array.isArray(tokenInfo.scopes) && !tokenInfo.scopes.includes(GMAIL_SEND_SCOPE)) {
       return {
         status: 'error',
+        provider: 'gmail_api',
+        configured: gmailConfigured,
+        gmailConfigured,
+        resendConfigured,
+        accessTokenObtained: true,
         message:
           'Gmail API OAuth token is missing the required https://www.googleapis.com/auth/gmail.send permission.',
       };
@@ -214,6 +246,11 @@ async function checkGmailHealth(): Promise<MailerHealthReport> {
     ) {
       return {
         status: 'error',
+        provider: 'gmail_api',
+        configured: gmailConfigured,
+        gmailConfigured,
+        resendConfigured,
+        accessTokenObtained: true,
         message:
           'Gmail API OAuth token account does not match the configured GMAIL_SENDER_EMAIL.',
       };
@@ -221,11 +258,21 @@ async function checkGmailHealth(): Promise<MailerHealthReport> {
 
     return {
       status: 'verified',
+      provider: 'gmail_api',
+      configured: gmailConfigured,
+      gmailConfigured,
+      resendConfigured,
+      accessTokenObtained: true,
       message: 'Gmail API OAuth 2.0 transport verified and ready.',
     };
   } catch (err) {
     return {
       status: 'error',
+      provider: 'gmail_api',
+      configured: gmailConfigured,
+      gmailConfigured,
+      resendConfigured,
+      accessTokenObtained,
       message: extractSafeGoogleError(err, 'Gmail API OAuth 2.0 verification failed.'),
     };
   }
@@ -289,13 +336,20 @@ async function sendViaGmailApi(params: {
 }
 
 export async function checkMailerHealth(): Promise<MailerHealthReport> {
-  if (isGmailConfigured()) {
+  const gmailConfigured = isGmailConfigured();
+  const resendConfigured = isResendConfigured();
+
+  if (gmailConfigured) {
     return checkGmailHealth();
   }
 
-  if (!isResendConfigured()) {
+  if (!resendConfigured) {
     return {
       status: 'not_configured',
+      provider: 'none',
+      configured: false,
+      gmailConfigured: false,
+      resendConfigured: false,
       message:
         'Email credentials (Gmail API OAuth or RESEND_API_KEY/RESEND_FROM_EMAIL) are missing. Approval & notification emails cannot be dispatched until configured.',
     };
@@ -308,16 +362,28 @@ export async function checkMailerHealth(): Promise<MailerHealthReport> {
       if (error.name === 'restricted_api_key') {
         return {
           status: 'verified',
+          provider: 'resend',
+          configured: true,
+          gmailConfigured: false,
+          resendConfigured: true,
           message: 'Resend API key verified (sending-only access) and ready.',
         };
       }
       return {
         status: 'error',
+        provider: 'resend',
+        configured: true,
+        gmailConfigured: false,
+        resendConfigured: true,
         message: sanitizeLogText(error.message || 'Resend API verification failed.'),
       };
     }
     return {
       status: 'verified',
+      provider: 'resend',
+      configured: true,
+      gmailConfigured: false,
+      resendConfigured: true,
       message: 'Resend API transport verified and ready.',
     };
   } catch (err) {
@@ -325,6 +391,10 @@ export async function checkMailerHealth(): Promise<MailerHealthReport> {
       err instanceof Error ? err.message : 'Resend transport verification failed.';
     return {
       status: 'error',
+      provider: 'resend',
+      configured: true,
+      gmailConfigured: false,
+      resendConfigured: true,
       message: sanitizeLogText(message),
     };
   }

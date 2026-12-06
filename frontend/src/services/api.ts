@@ -9,7 +9,14 @@ export interface HealthResponse {
   services: {
     mongodb: {status: PublicHealthState};
     cloudinary: {status: 'ready' | 'unavailable'};
-    mailer: {status: 'ready' | 'unavailable'};
+    mailer: {
+      status: 'ready' | 'unavailable';
+      provider?: 'gmail_api' | 'resend' | 'none';
+      configured?: boolean;
+      gmailConfigured?: boolean;
+      resendConfigured?: boolean;
+      accessTokenVerified?: boolean;
+    };
   };
 }
 
