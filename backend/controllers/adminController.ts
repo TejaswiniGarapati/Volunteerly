@@ -3,7 +3,7 @@ import type {Response} from 'express';
 import mongoose from 'mongoose';
 import {fetchPrivateDocumentBuffer} from '../config/cloudinary.ts';
 import {env} from '../config/env.ts';
-import {isResendConfigured, sendTransactionalEmail} from '../config/mailer.ts';
+import {isMailerConfigured, sendTransactionalEmail} from '../config/mailer.ts';
 import type {AuthenticatedRequest} from '../middleware/auth.ts';
 import {AuditLog} from '../models/AuditLog.ts';
 import {NgoProfile} from '../models/NgoProfile.ts';
@@ -702,7 +702,7 @@ export async function approveApplication(
     success: true,
     message: emailDelivery.sent
       ? `${roleLabel} approved and temporary credentials sent via email.`
-      : `${roleLabel} approved with ID ${uniquePlatformId}, but Resend email delivery failed (${emailDelivery.error}). Resolve Resend email configuration and click Reissue Temporary Password.`,
+      : `${roleLabel} approved with ID ${uniquePlatformId}, but email delivery failed (${emailDelivery.error}). Resolve email service configuration and click Reissue Temporary Password.`,
     uniquePlatformId,
     tempPasswordExpiresAt,
     emailDelivery,
@@ -942,11 +942,11 @@ export async function reissueTempPassword(
     return;
   }
 
-  if (!isResendConfigured()) {
+  if (!isMailerConfigured()) {
     const emailDelivery = {
       sent: false,
       error:
-        'Resend email service is not configured on the server (RESEND_API_KEY and RESEND_FROM_EMAIL required).',
+        'Transactional email service is not configured on the server (configure Gmail API OAuth or Resend credentials).',
     };
     await AuditLog.create({
       actorUserId: req.authUser!._id,
@@ -964,7 +964,7 @@ export async function reissueTempPassword(
     res.status(503).json({
       success: false,
       error:
-        'Resend email service is not configured on the server. Temporary password was not reissued and existing credentials remain active.',
+        'Transactional email service is not configured on the server. Temporary password was not reissued and existing credentials remain active.',
       credentialsPreserved: true,
       emailDelivery,
     });
@@ -1025,7 +1025,7 @@ export async function reissueTempPassword(
     return;
   }
 
-  // Only invalidate prior credentials and active JWT sessions after Resend confirms delivery
+  // Only invalidate prior credentials and active JWT sessions after email provider confirms delivery
   user.passwordHash = null;
   user.tempPasswordHash = tempPasswordHash;
   user.tempPasswordExpiresAt = tempPasswordExpiresAt;

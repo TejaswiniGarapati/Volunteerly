@@ -14,6 +14,12 @@ function collectConfiguredSecrets(): string[] {
     env.cloudinary.apiKey,
     env.resend.apiKey,
     process.env.RESEND_API_KEY?.trim() || '',
+    env.gmail.clientSecret,
+    process.env.GMAIL_CLIENT_SECRET?.trim() || '',
+    env.gmail.refreshToken,
+    process.env.GMAIL_REFRESH_TOKEN?.trim() || '',
+    env.gmailOAuthSetup.secret,
+    process.env.GMAIL_OAUTH_SETUP_SECRET?.trim() || '',
     env.dataGovIn.apiKey,
   ];
   return [...new Set(candidates)]
@@ -36,8 +42,10 @@ export function sanitizeLogText(raw: string): string {
     .replace(/([a-z][a-z0-9+.-]*:\/\/)[^:\s/@'"]+:[^@\s/'"]+@/gi, '$1[REDACTED]@')
     .replace(/Bearer\s+[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+/gi, 'Bearer [REDACTED]')
     .replace(/\beyJ[A-Za-z0-9\-_]{8,}\.[A-Za-z0-9\-_]{8,}\.[A-Za-z0-9\-_]{8,}\b/g, '[REDACTED_JWT]')
+    .replace(/\bya29\.[A-Za-z0-9\-_.]{10,}/g, '[REDACTED_GOOGLE_TOKEN]')
+    .replace(/\b1\/\/[A-Za-z0-9\-_]{10,}/g, '[REDACTED_GOOGLE_REFRESH_TOKEN]')
     .replace(
-      /\b(password|passwd|pass|secret|token|authorization|x-api-key|api[_-]?key|smtp[_-]?(?:user|pass))\s*[:=]\s*[^\s,;'"`]+/gi,
+      /\b(password|passwd|pass|secret|token|client[_-]?secret|refresh[_-]?token|access[_-]?token|authorization|x-api-key|api[_-]?key|smtp[_-]?(?:user|pass))\s*[:=]\s*[^\s,;'"`]+/gi,
       '$1=[REDACTED]'
     );
 

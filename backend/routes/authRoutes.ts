@@ -10,6 +10,12 @@ import {
   registerStudent,
   resubmitDocuments,
 } from '../controllers/authController.ts';
+import {
+  handleGmailOAuthCallback,
+  renderGmailOAuthSetupPage,
+  revealGmailRefreshTokenOnce,
+  startGmailOAuthSetup,
+} from '../controllers/gmailOAuthController.ts';
 import {asyncHandler} from '../middleware/asyncHandler.ts';
 import {
   requireAuthAllowPasswordChange,
@@ -17,6 +23,7 @@ import {
 } from '../middleware/auth.ts';
 import {
   adminBootstrapLimiter,
+  gmailOAuthSetupLimiter,
   loginLimiter,
   registerNgoLimiter,
   registerStudentLimiter,
@@ -70,5 +77,27 @@ authRouter.post(
 );
 authRouter.get('/me', requireAuthAllowPasswordChange, asyncHandler(getMe));
 authRouter.post('/logout', logout);
+
+// Temporary, secret-protected Gmail API OAuth setup flow for cloud (Render) authorization
+authRouter.get(
+  '/google/setup',
+  gmailOAuthSetupLimiter,
+  asyncHandler(renderGmailOAuthSetupPage)
+);
+authRouter.post(
+  '/google/start',
+  gmailOAuthSetupLimiter,
+  asyncHandler(startGmailOAuthSetup)
+);
+authRouter.get(
+  '/google/callback',
+  gmailOAuthSetupLimiter,
+  asyncHandler(handleGmailOAuthCallback)
+);
+authRouter.post(
+  '/google/reveal',
+  gmailOAuthSetupLimiter,
+  asyncHandler(revealGmailRefreshTokenOnce)
+);
 
 export default authRouter;

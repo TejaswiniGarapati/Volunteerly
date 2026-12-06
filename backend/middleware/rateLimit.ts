@@ -92,6 +92,18 @@ export function createHealthCheckLimiter(overrides: {
   });
 }
 
+export function createGmailOAuthSetupLimiter(overrides: {
+  windowMs?: number;
+  limit?: number;
+} = {}): RateLimitRequestHandler {
+  return createJsonRateLimiter({
+    windowMs: overrides.windowMs ?? 15 * 60 * 1000,
+    limit: overrides.limit ?? 30,
+    message:
+      'Too many Gmail OAuth setup attempts from this IP. Please try again later.',
+  });
+}
+
 export const {
   adminBootstrapLimiter,
   loginLimiter,
@@ -102,3 +114,4 @@ export const {
 
 export const certificateVerifyLimiter = createCertificateVerifyLimiter();
 export const healthCheckLimiter = createHealthCheckLimiter();
+export const gmailOAuthSetupLimiter = createGmailOAuthSetupLimiter();

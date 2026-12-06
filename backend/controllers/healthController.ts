@@ -2,7 +2,11 @@ import type {Request, Response} from 'express';
 import {checkCloudinaryHealth} from '../config/cloudinary.ts';
 import {connectMongoDB, getMongoHealth} from '../config/db.ts';
 import {env, getEnvDiagnostics} from '../config/env.ts';
-import {checkMailerHealth} from '../config/mailer.ts';
+import {
+  checkMailerHealth,
+  isGmailConfigured,
+  isResendConfigured,
+} from '../config/mailer.ts';
 import type {AuthenticatedRequest} from '../middleware/auth.ts';
 import {sanitizeLogText} from '../middleware/errorHandler.ts';
 
@@ -179,9 +183,14 @@ export async function getAdminHealthDiagnostics(
       },
       mailer: {
         status: emailState,
+        provider: isGmailConfigured()
+          ? 'gmail_api'
+          : isResendConfigured()
+            ? 'resend'
+            : 'none',
         detail:
           mailerReport.status === 'verified'
-            ? 'Email transport verified.'
+            ? sanitizeLogText(mailerReport.message)
             : sanitizeLogText(mailerReport.message),
       },
       dataGovInMca: {
@@ -193,7 +202,9 @@ export async function getAdminHealthDiagnostics(
       jwtSecretConfigured: diagnostics.jwtSecretConfigured,
       adminBootstrapKeyConfigured: diagnostics.adminBootstrapKeyConfigured,
       cloudinaryConfigured: diagnostics.cloudinaryConfigured,
+      gmailConfigured: diagnostics.gmailConfigured,
       resendConfigured: diagnostics.resendConfigured,
+      mailerConfigured: diagnostics.mailerConfigured,
       dataGovInMcaConfigured: diagnostics.dataGovInMcaConfigured,
     },
   });
