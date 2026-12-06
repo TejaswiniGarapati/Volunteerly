@@ -205,7 +205,7 @@ function renderHtmlPage(params: {
     p, li { font-size: 14px; line-height: 1.55; color: #44544c; }
     label { display: block; font-size: 13px; font-weight: 600; margin: 16px 0 6px; }
     input[type="password"] { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid #c5d1ca; border-radius: 8px; font-size: 14px; }
-    button { margin-top: 16px; padding: 10px 16px; background: #2f5e4e; color: #ffffff; border: none; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; }
+    button, .btn { display: inline-block; margin-top: 16px; padding: 10px 16px; background: #2f5e4e; color: #ffffff; border: none; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; text-decoration: none; }
     pre { background: #f2f5f3; border: 1px solid #d9e2dc; border-radius: 8px; padding: 12px; overflow-x: auto; font-size: 13px; word-break: break-all; white-space: pre-wrap; color: #111827; }
     code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; background: #f2f5f3; padding: 2px 6px; border-radius: 4px; }
     .warn { background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 12px; margin-top: 16px; color: #92400e; font-size: 13px; }
@@ -403,7 +403,21 @@ export async function startGmailOAuthSetup(
     return;
   }
 
-  res.redirect(302, authorizationUrl);
+  // Respond with 200 OK on 'self' instead of a 302 redirect to accounts.google.com:
+  // CSP Level 3 enforces `form-action 'self'` across form redirect chains, so a 302
+  // to Google during POST form submission is blocked by browsers.
+  res
+    .status(200)
+    .type('html')
+    .send(
+      renderHtmlPage({
+        title: 'VOLUNTEERLY Gmail OAuth Consent',
+        heading: 'Secret Verified — Continue to Google',
+        bodyHtml: `<p>Your one-time setup secret was verified and your browser session cookie has been bound for <code>${escapeHtml(cfg.senderEmail)}</code>.</p>
+<p>Click the button below to open Google's OAuth consent screen and grant send-only permission (<code>${escapeHtml(GMAIL_SEND_SCOPE)}</code>):</p>
+<p><a class="btn" rel="noopener noreferrer" href="${escapeHtml(authorizationUrl)}">Proceed to Google Consent Screen</a></p>`,
+      })
+    );
 }
 
 export async function handleGmailOAuthCallback(

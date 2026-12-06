@@ -107,12 +107,16 @@ test('Cloud Gmail OAuth setup: disabled by default, requires >=24 char secret, v
     const redacted = sanitizeLogText(`leaked setupSecret=${strongSecret}`);
     assert.equal(redacted.includes(strongSecret), false);
 
-    // Setup HTML form renders without inline <script>
+    // Setup HTML form renders without inline <script>, enforces strict CSP form-action 'self', and uses a relative action
     const setupPageRes = await fetch(`${srv.baseUrl}/api/auth/google/setup`);
     assert.equal(setupPageRes.status, 200);
     assert.match(setupPageRes.headers.get('cache-control') || '', /no-store/i);
+    const setupCsp = setupPageRes.headers.get('content-security-policy') || '';
+    assert.match(setupCsp, /form-action\s+'self'/);
+    assert.equal(/form-action[^;]*\*/.test(setupCsp), false);
     const setupHtml = await setupPageRes.text();
     assert.match(setupHtml, /action="\/api\/auth\/google\/start"/);
+    assert.equal(/action="https?:\/\//i.test(setupHtml), false);
     assert.equal(setupHtml.includes('<script'), false);
     assert.equal(setupHtml.includes(strongSecret), false);
 
@@ -127,7 +131,7 @@ test('Cloud Gmail OAuth setup: disabled by default, requires >=24 char secret, v
     });
     assert.equal(badStart.status, 403);
 
-    // 5. Valid POST /start sets HttpOnly binding cookie and redirects with offline consent + state
+    // 5. Valid POST /start sets HttpOnly binding cookie and returns 200 HTML on 'self' (no cross-origin 302 redirect that would violate CSP form-action 'self')
     let nextTokenEmail = 'companycareprovider@gmail.com';
     let nextEmailVerified = true;
     let nextRefreshToken: string | null = '1//0gCloudIssuedRefreshToken987654321';
@@ -181,13 +185,25 @@ test('Cloud Gmail OAuth setup: disabled by default, requires >=24 char secret, v
       redirect: 'manual',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'text/html,application/xhtml+xml',
         Origin: srv.baseUrl,
       },
       body: new URLSearchParams({setupSecret: strongSecret}).toString(),
     });
-    assert.equal(startRes.status, 302);
-    const location = startRes.headers.get('location') || '';
-    const googleUrl = new URL(location);
+    assert.equal(startRes.status, 200);
+    assert.equal(startRes.headers.get('location'), null);
+    assert.match(startRes.headers.get('cache-control') || '', /no-store/i);
+    const startCsp = startRes.headers.get('content-security-policy') || '';
+    assert.match(startCsp, /form-action\s+'self'/);
+    assert.equal(/form-action[^;]*\*/.test(startCsp), false);
+
+    const startHtml = await startRes.text();
+    assert.equal(startHtml.includes('<script'), false);
+    assert.equal(startHtml.includes(strongSecret), false);
+    const authHrefMatch = startHtml.match(/href="(https:\/\/accounts\.google\.com\/[^"]+)"/);
+    assert.ok(authHrefMatch?.[1], 'Expected Google consent link in /start HTML response');
+    const decodedGoogleHref = authHrefMatch[1].replace(/&amp;/g, '&');
+    const googleUrl = new URL(decodedGoogleHref);
     assert.equal(googleUrl.searchParams.get('access_type'), 'offline');
     assert.equal(googleUrl.searchParams.get('prompt'), 'consent');
     assert.equal(
@@ -203,6 +219,59 @@ test('Cloud Gmail OAuth setup: disabled by default, requires >=24 char secret, v
     assert.match(setCookie1 || '', /SameSite=Lax/i);
     assert.match(setCookie1 || '', /Path=\/api\/auth\/google/i);
     const bindingCookie1 = extractCookieValue(setCookie1, GMAIL_OAUTH_COOKIE_NAME);
+
+    // 5b. Render reverse-proxy HTTPS form submission passes csrfOriginGuard and strict CSP
+    // (Use http.request so Node does not overwrite the Host header like fetch() does.)
+    const renderProxyRes = await new Promise<{
+      statusCode: number;
+      headers: http.IncomingHttpHeaders;
+      body: string;
+    }>((resolve, reject) => {
+      const target = new URL(`${srv.baseUrl}/api/auth/google/start`);
+      const bodyStr = new URLSearchParams({setupSecret: strongSecret}).toString();
+      const req = http.request(
+        {
+          hostname: target.hostname,
+          port: target.port,
+          path: target.pathname,
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'Content-Length': Buffer.byteLength(bodyStr),
+            Accept: 'text/html,application/xhtml+xml',
+            Host: 'volunteerly-backend.onrender.com',
+            'X-Forwarded-Proto': 'https',
+            Origin: 'https://volunteerly-backend.onrender.com',
+            Referer: 'https://volunteerly-backend.onrender.com/api/auth/google/setup',
+          },
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+          res.on('end', () =>
+            resolve({
+              statusCode: res.statusCode || 0,
+              headers: res.headers,
+              body: Buffer.concat(chunks).toString('utf8'),
+            })
+          );
+        }
+      );
+      req.on('error', reject);
+      req.write(bodyStr);
+      req.end();
+    });
+    assert.equal(renderProxyRes.statusCode, 200);
+    assert.equal(renderProxyRes.headers.location, undefined);
+    assert.match(
+      renderProxyRes.headers['content-security-policy'] || '',
+      /form-action\s+'self'/
+    );
+    const proxySetCookie = Array.isArray(renderProxyRes.headers['set-cookie'])
+      ? renderProxyRes.headers['set-cookie'].join('; ')
+      : renderProxyRes.headers['set-cookie'] || '';
+    assert.match(proxySetCookie, /Secure/i);
+    assert.match(renderProxyRes.body, /href="https:\/\/accounts\.google\.com\//);
 
     // 6. Callback rejects missing cookie or invalid state
     const missingCookieCb = await fetch(
