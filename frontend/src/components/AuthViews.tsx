@@ -1,14 +1,11 @@
-import {useEffect, useState, type FormEvent} from 'react';
+import {useState, type FormEvent} from 'react';
 import {useAuth} from '../context/AuthContext';
 import {
-  bootstrapAdmin,
   changePassword,
-  fetchBootstrapStatus,
   login,
   registerNgo,
   registerStudent,
   resubmitDocuments,
-  type BootstrapStatusResponse,
 } from '../services/api';
 
 export function SignInPanel({
@@ -23,21 +20,6 @@ export function SignInPanel({
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const [bootstrapStatus, setBootstrapStatus] =
-    useState<BootstrapStatusResponse | null>(null);
-  const [showBootstrap, setShowBootstrap] = useState(false);
-  const [bootstrapKey, setBootstrapKey] = useState('');
-  const [adminEmail, setAdminEmail] = useState('');
-  const [adminPassword, setAdminPassword] = useState('');
-  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
-  const [bootstrapLoading, setBootstrapLoading] = useState(false);
-
-  useEffect(() => {
-    fetchBootstrapStatus()
-      .then((res) => setBootstrapStatus(res))
-      .catch(() => setBootstrapStatus(null));
-  }, []);
 
   async function handleSignIn(e: FormEvent) {
     e.preventDefault();
@@ -57,33 +39,9 @@ export function SignInPanel({
     }
   }
 
-  async function handleBootstrap(e: FormEvent) {
-    e.preventDefault();
-    setBootstrapLoading(true);
-    setBootstrapError(null);
-    try {
-      const res = await bootstrapAdmin({
-        bootstrapKey,
-        email: adminEmail,
-        password: adminPassword,
-      });
-      await setSession({
-        token: res.token,
-        user: res.user,
-        mustChangePassword: false,
-      });
-    } catch (err) {
-      setBootstrapError(
-        err instanceof Error ? err.message : 'Admin initialization failed.'
-      );
-    } finally {
-      setBootstrapLoading(false);
-    }
-  }
-
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-      <div className="lg:col-span-7 bg-surface border border-border-subtle rounded-xl p-6 sm:p-8 space-y-6">
+    <div className="max-w-lg mx-auto">
+      <div className="bg-surface border border-border-subtle rounded-xl p-6 sm:p-8 space-y-6">
         <div className="space-y-1.5">
           <h2 className="text-xl font-semibold text-ink-primary">
             Sign in to VOLUNTEERLY
@@ -168,92 +126,6 @@ export function SignInPanel({
             Upload Requested Documents
           </button>
         </div>
-      </div>
-
-      <div className="lg:col-span-5 bg-surface border border-border-subtle rounded-xl p-6 space-y-4">
-        <h3 className="text-base font-semibold text-ink-primary">
-          Administrator Initialization
-        </h3>
-        <p className="text-xs text-ink-secondary leading-relaxed">
-          Public administrator registration is strictly disabled. Initial administrator setup occurs once via the server-side{' '}
-          <span className="font-mono text-ink-primary">ADMIN_BOOTSTRAP_KEY</span>.
-        </p>
-
-        {bootstrapStatus === null ? (
-          <p className="text-xs text-[#D97706]">
-            Unable to verify administrator initialization state until MongoDB Atlas is connected.
-          </p>
-        ) : bootstrapStatus.adminInitialized ? (
-          <div className="rounded-lg border border-border-subtle bg-surface-muted p-3 text-xs text-ink-secondary">
-            Initial Administrator is already configured. One-time bootstrap is locked.
-          </div>
-        ) : (
-          <div className="space-y-3">
-            <button
-              type="button"
-              onClick={() => setShowBootstrap((v) => !v)}
-              className="px-3.5 py-2 text-xs font-medium rounded-lg border border-border-subtle bg-surface-muted text-ink-primary hover:bg-[#EAEAE5] transition-colors cursor-pointer"
-            >
-              {showBootstrap ? 'Hide Admin Bootstrap' : 'Initialize First Administrator'}
-            </button>
-
-            {showBootstrap && (
-              <form onSubmit={handleBootstrap} className="space-y-3 pt-2 border-t border-border-subtle">
-                {bootstrapError && (
-                  <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-2.5 text-xs text-[#991B1B]">
-                    {bootstrapError}
-                  </div>
-                )}
-                <div className="space-y-1">
-                  <label className="block text-xs font-medium text-ink-primary">
-                    ADMIN_BOOTSTRAP_KEY
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    value={bootstrapKey}
-                    onChange={(e) => setBootstrapKey(e.target.value)}
-                    placeholder="Server bootstrap secret"
-                    className="w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-xs font-mono text-ink-primary focus:outline-none focus:border-sage"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="block text-xs font-medium text-ink-primary">
-                    Administrator Email
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    value={adminEmail}
-                    onChange={(e) => setAdminEmail(e.target.value)}
-                    placeholder="admin@volunteerly.org"
-                    className="w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-xs text-ink-primary focus:outline-none focus:border-sage"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="block text-xs font-medium text-ink-primary">
-                    Strong Password (min 8 chars, upper/lower/digit/symbol)
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    value={adminPassword}
-                    onChange={(e) => setAdminPassword(e.target.value)}
-                    placeholder="Set administrator password"
-                    className="w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-xs text-ink-primary focus:outline-none focus:border-sage"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={bootstrapLoading}
-                  className="w-full py-2 px-3 text-xs font-medium text-white bg-sage rounded-lg hover:bg-sage-hover transition-colors disabled:opacity-60 cursor-pointer"
-                >
-                  {bootstrapLoading ? 'Initializing...' : 'Complete One-Time Admin Setup'}
-                </button>
-              </form>
-            )}
-          </div>
-        )}
       </div>
     </div>
   );

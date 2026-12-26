@@ -5,6 +5,7 @@ import {AuthProvider, useAuth} from './context/AuthContext';
 import {
   fetchHealthStatus,
   type HealthResponse,
+  type NotificationDto,
 } from './services/api';
 
 const AdminVerificationDashboard = lazy(() =>
@@ -47,13 +48,18 @@ const SignInPanel = lazy(() =>
     default: m.SignInPanel,
   }))
 );
+const PublicPortfolioView = lazy(() =>
+  import('./components/PublicPortfolioView').then((m) => ({
+    default: m.PublicPortfolioView,
+  }))
+);
 const StudentPortal = lazy(() =>
   import('./components/StudentPortal').then((m) => ({
     default: m.StudentPortal,
   }))
 );
 
-type PublicView = 'signin' | 'register' | 'resubmit' | 'verify' | 'health';
+type PublicView = 'signin' | 'register' | 'resubmit' | 'verify' | 'portfolio' | 'health';
 
 function PageLoadingFallback() {
   return (
@@ -70,7 +76,33 @@ function AppShell() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [resubmitParams, setResubmitParams] = useState({email: '', token: ''});
   const [verifyCodeParam, setVerifyCodeParam] = useState('');
+  const [portfolioSlugParam, setPortfolioSlugParam] = useState('');
   const [portalVerifyOpen, setPortalVerifyOpen] = useState(false);
+  const [portalPortfolioOpen, setPortalPortfolioOpen] = useState(false);
+  const [portalDeepLink, setPortalDeepLink] = useState<{
+    tab?: string;
+    eventId?: string;
+    invitationId?: string;
+    seq: number;
+  } | null>(null);
+
+  const handleNotificationNavigate = useCallback(
+    (deepLink: string, _notification: NotificationDto) => {
+      try {
+        const parsed = new URL(deepLink, window.location.origin);
+        setPortalVerifyOpen(false);
+        setPortalDeepLink((prev) => ({
+          tab: parsed.searchParams.get('tab') || undefined,
+          eventId: parsed.searchParams.get('eventId') || undefined,
+          invitationId: parsed.searchParams.get('invitationId') || undefined,
+          seq: (prev?.seq || 0) + 1,
+        }));
+      } catch {
+        // Ignore malformed deep links
+      }
+    },
+    []
+  );
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
@@ -83,6 +115,18 @@ function AppShell() {
     if (rToken && rEmail) {
       setResubmitParams({email: rEmail, token: rToken});
       setView('resubmit');
+      return;
+    }
+
+    const portfolioMatch = window.location.pathname.match(/^\/portfolio\/([^/]+)\/?$/i);
+    if (portfolioMatch?.[1]) {
+      try {
+        setPortfolioSlugParam(decodeURIComponent(portfolioMatch[1]));
+      } catch {
+        setPortfolioSlugParam(portfolioMatch[1]);
+      }
+      setView('portfolio');
+      setPortalPortfolioOpen(true);
       return;
     }
 
@@ -254,6 +298,7 @@ function AppShell() {
                 <NotificationBell
                   token={token}
                   onSessionExpired={() => void signOut()}
+                  onNavigate={handleNotificationNavigate}
                 />
               )}
               <button
@@ -320,6 +365,14 @@ function AppShell() {
             <div className="h-40 rounded-xl border border-border-subtle bg-surface animate-pulse" />
           ) : user && mustChangePassword ? (
             <ForcedPasswordChangeView />
+          ) : portalPortfolioOpen && portfolioSlugParam ? (
+            <PublicPortfolioView
+              slug={portfolioSlugParam}
+              onBack={() => {
+                setPortalPortfolioOpen(false);
+                selectPublicView('signin');
+              }}
+            />
           ) : user && portalVerifyOpen ? (
             <CertificateVerificationView
               initialCode={verifyCodeParam}
@@ -329,9 +382,17 @@ function AppShell() {
           ) : user && user.role === 'admin' ? (
             <AdminVerificationDashboard />
           ) : user && user.role === 'student' ? (
-            <StudentPortal onVerifyCertificate={(code) => openVerificationView(code)} />
+            <StudentPortal
+              onVerifyCertificate={(code) => openVerificationView(code)}
+              deepLinkTarget={portalDeepLink}
+            />
           ) : user && user.role === 'ngo' ? (
             <NgoPortal />
+          ) : view === 'portfolio' && portfolioSlugParam ? (
+            <PublicPortfolioView
+              slug={portfolioSlugParam}
+              onBack={() => selectPublicView('signin')}
+            />
           ) : view === 'verify' ? (
             <CertificateVerificationView
               initialCode={verifyCodeParam}

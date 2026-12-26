@@ -11,6 +11,10 @@ const ALLOWED_NOTIFICATION_TYPES = new Set<NotificationType>([
   'attendance',
   'credit',
   'certificate',
+  'invitation',
+  'event_update',
+  'waitlist',
+  'reminder',
 ]);
 
 function parseNotificationPagination(query: Record<string, unknown>): {
@@ -50,7 +54,7 @@ export async function listMyNotifications(
       res.status(400).json({
         success: false,
         error:
-          'Invalid notification type filter. Use verification, event, task, attendance, credit, or certificate.',
+          'Invalid notification type filter. Use verification, event, task, attendance, credit, certificate, invitation, event_update, waitlist, or reminder.',
       });
       return;
     }

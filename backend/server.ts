@@ -23,7 +23,12 @@ import eventRoutes from './routes/eventRoutes.ts';
 import healthRoutes from './routes/healthRoutes.ts';
 import ngoRoutes from './routes/ngoRoutes.ts';
 import notificationRoutes from './routes/notificationRoutes.ts';
+import portfolioRoutes from './routes/portfolioRoutes.ts';
 import studentRoutes from './routes/studentRoutes.ts';
+import {
+  startNotificationWorker,
+  stopNotificationWorker,
+} from './services/notificationWorker.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -61,6 +66,7 @@ async function startServer(): Promise<void> {
   const dbResult = await connectMongoDB();
   if (dbResult.connected) {
     console.log('[VOLUNTEERLY] MongoDB Atlas connected.');
+    startNotificationWorker();
   } else {
     const safeDbError = sanitizeLogText(dbResult.error || 'Connection unavailable.');
     console.warn(`[VOLUNTEERLY] MongoDB Atlas unavailable: ${safeDbError}`);
@@ -75,6 +81,7 @@ async function startServer(): Promise<void> {
   app.use('/api/ngo', ngoRoutes);
   app.use('/api/certificates', certificateRoutes);
   app.use('/api/notifications', notificationRoutes);
+  app.use('/api/portfolios', portfolioRoutes);
 
   // Explicit 404 for unmatched API routes before Vite/SPA fallback
   app.use('/api', notFoundApiHandler);
@@ -103,11 +110,21 @@ async function startServer(): Promise<void> {
 
   app.use(globalErrorHandler);
 
-  app.listen(env.port, '0.0.0.0', () => {
+  const server = app.listen(env.port, '0.0.0.0', () => {
     console.log(
       `[VOLUNTEERLY] Express server running on http://0.0.0.0:${env.port} (${env.nodeEnv})`
     );
   });
+
+  const handleShutdown = (signal: string) => {
+    console.log(`[VOLUNTEERLY] Received ${signal}, stopping notification worker gracefully.`);
+    stopNotificationWorker();
+    server.close(() => {
+      process.exit(0);
+    });
+  };
+  process.once('SIGTERM', () => handleShutdown('SIGTERM'));
+  process.once('SIGINT', () => handleShutdown('SIGINT'));
 }
 
 startServer().catch((err) => {

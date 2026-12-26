@@ -15,6 +15,10 @@ export interface IAttendance extends Document {
   verifiedByNgoId?: mongoose.Types.ObjectId | null;
   verifiedAt?: Date | null;
   verificationNotes?: string;
+  checkInMethod?: 'manual' | 'qr';
+  checkInAt?: Date | null;
+  checkOutAt?: Date | null;
+  qrSessionId?: mongoose.Types.ObjectId | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -80,6 +84,24 @@ const attendanceSchema = new Schema<IAttendance>(
       default: '',
       trim: true,
       maxlength: 500,
+    },
+    checkInMethod: {
+      type: String,
+      enum: ['manual', 'qr'],
+      default: 'manual',
+    },
+    checkInAt: {
+      type: Date,
+      default: null,
+    },
+    checkOutAt: {
+      type: Date,
+      default: null,
+    },
+    qrSessionId: {
+      type: Schema.Types.ObjectId,
+      ref: 'EventQrSession',
+      default: null,
     },
   },
   {

@@ -32,6 +32,13 @@ export interface IStudentProfile extends Document {
   bio: string;
   documents: IPrivateDocument[];
   totalCredits: number;
+  portfolioPublic?: boolean;
+  portfolioSlug?: string;
+  portfolioHeadline?: string;
+  portfolioShowSkills?: boolean;
+  portfolioShowCertificates?: boolean;
+  portfolioShowEvents?: boolean;
+  portfolioShowBadges?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -163,6 +170,28 @@ const studentProfileSchema = new Schema<IStudentProfile>(
       default: 0,
       min: 0,
     },
+    portfolioPublic: {
+      type: Boolean,
+      default: false,
+    },
+    portfolioSlug: {
+      type: String,
+      trim: true,
+      lowercase: true,
+      sparse: true,
+      unique: true,
+      match: [/^[a-z0-9](?:[a-z0-9-]{1,78}[a-z0-9])$/, 'Invalid portfolio slug.'],
+    },
+    portfolioHeadline: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 140,
+    },
+    portfolioShowSkills: {type: Boolean, default: true},
+    portfolioShowCertificates: {type: Boolean, default: true},
+    portfolioShowEvents: {type: Boolean, default: true},
+    portfolioShowBadges: {type: Boolean, default: true},
   },
   {
     timestamps: true,

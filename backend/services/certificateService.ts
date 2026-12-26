@@ -21,6 +21,7 @@ import {roundCredits} from '../utils/creditCalculator.ts';
 import {isApprovedRegistrationStatus} from '../utils/eventLifecycle.ts';
 import {assertPlainString} from '../utils/sanitize.ts';
 import {runOptionalTransaction} from '../utils/transaction.ts';
+import {enqueueEmailForExistingNotification} from './notificationService.ts';
 
 function createServiceError(
   message: string,
@@ -654,13 +655,28 @@ export async function issueCertificate(
     ipAddress: params.ipAddress || '',
   });
 
-  await Notification.create({
+  const issuedNotif = await Notification.create({
     recipientUserId: eligibility.studentUser._id,
     title: `Volunteer Certificate Issued: ${finalCert.eventTitle}`,
     message: `Your verified volunteer certificate (${finalCert.certificateCode}) for '${finalCert.eventTitle}' with ${finalCert.ngoName} has been issued (${finalCert.hoursServed} hours, ${finalCert.creditsEarned} credits).`,
     type: 'certificate',
     emailSent: false,
     relatedEntityId: String(finalCert._id),
+  });
+
+  await enqueueEmailForExistingNotification({
+    recipientUserId: eligibility.studentUser._id,
+    notificationId: issuedNotif?._id || null,
+    type: 'certificate',
+    category: 'transactional',
+    priority: 'important',
+    eventId: finalCert.eventId,
+    title: `Volunteer Certificate Issued: ${finalCert.eventTitle}`,
+    message: `Your verified volunteer certificate (${finalCert.certificateCode}) for '${finalCert.eventTitle}' with ${finalCert.ngoName} has been issued (${finalCert.hoursServed} hours, ${finalCert.creditsEarned} credits).`,
+    dedupeKey: `cert:issued:${String(finalCert._id)}`,
+    deepLink: '/dashboard?tab=certificates',
+    badgeText: 'Certificate Ready',
+    recipientName: finalCert.studentName,
   });
 
   return {
@@ -717,13 +733,28 @@ export async function recordCertificateRevocationSideEffects(params: {
     ipAddress: params.ipAddress || '',
   });
 
-  await Notification.create({
+  const revNotif = await Notification.create({
     recipientUserId: finalCert.studentUserId,
     title: `Volunteer Certificate Revoked: ${finalCert.eventTitle}`,
     message: `Your volunteer certificate (${finalCert.certificateCode}) for '${finalCert.eventTitle}' has been revoked. Reason: ${reason}`,
     type: 'certificate',
     emailSent: false,
     relatedEntityId: String(finalCert._id),
+  });
+
+  await enqueueEmailForExistingNotification({
+    recipientUserId: finalCert.studentUserId,
+    notificationId: revNotif?._id || null,
+    type: 'certificate',
+    category: 'transactional',
+    priority: 'important',
+    eventId: finalCert.eventId,
+    title: `Volunteer Certificate Revoked: ${finalCert.eventTitle}`,
+    message: `Your volunteer certificate (${finalCert.certificateCode}) for '${finalCert.eventTitle}' has been revoked. Reason: ${reason}`,
+    dedupeKey: `cert:revoked:${String(finalCert._id)}`,
+    deepLink: '/dashboard?tab=certificates',
+    badgeText: 'Certificate Update',
+    recipientName: finalCert.studentName,
   });
 }
 

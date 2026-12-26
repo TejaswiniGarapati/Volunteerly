@@ -1,6 +1,8 @@
 import {useCallback, useEffect, useState, type FormEvent} from 'react';
 import {Eye, FileText, RefreshCw, ShieldCheck, X} from 'lucide-react';
 import {useAuth} from '../context/AuthContext';
+import {AdminAnalyticsModerationPanel} from './AdminAnalyticsModerationPanel';
+import {AdminEngagementMonitoringPanel} from './AdminEngagementMonitoringPanel';
 import {McaDatasetImportPanel} from './McaDatasetImportPanel';
 import {
   adminUpdateNgoSignatoryApi,
@@ -1764,6 +1766,12 @@ export function AdminVerificationDashboard() {
 
       {/* Admin-only Official MCA Dataset Import Console */}
       <McaDatasetImportPanel token={token} onDatasetChanged={loadQueue} />
+
+      {/* Admin-only Platform Engagement & Notification Monitoring */}
+      <AdminEngagementMonitoringPanel token={token} />
+
+      {/* Admin-only Platform Analytics, Impact Verification & Feedback Moderation */}
+      <AdminAnalyticsModerationPanel token={token} />
 
       {/* Audit Log Section */}
       <section className="bg-surface border border-border-subtle rounded-xl p-6 space-y-4">

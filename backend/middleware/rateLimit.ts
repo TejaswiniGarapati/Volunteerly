@@ -116,6 +116,54 @@ export function createAdminTestEmailLimiter(overrides: {
   });
 }
 
+export function createPreferenceUpdateLimiter(overrides: {
+  windowMs?: number;
+  limit?: number;
+} = {}): RateLimitRequestHandler {
+  return createJsonRateLimiter({
+    windowMs: overrides.windowMs ?? 15 * 60 * 1000,
+    limit: overrides.limit ?? 30,
+    message:
+      'Too many preference update requests from this IP. Please try again later.',
+  });
+}
+
+export function createInvitationResponseLimiter(overrides: {
+  windowMs?: number;
+  limit?: number;
+} = {}): RateLimitRequestHandler {
+  return createJsonRateLimiter({
+    windowMs: overrides.windowMs ?? 15 * 60 * 1000,
+    limit: overrides.limit ?? 30,
+    message:
+      'Too many invitation response requests from this IP. Please try again later.',
+  });
+}
+
+export function createShortageInviteLimiter(overrides: {
+  windowMs?: number;
+  limit?: number;
+} = {}): RateLimitRequestHandler {
+  return createJsonRateLimiter({
+    windowMs: overrides.windowMs ?? 15 * 60 * 1000,
+    limit: overrides.limit ?? 10,
+    message:
+      'Too many shortage recruitment invitation requests from this IP. Please try again later.',
+  });
+}
+
+export function createAdminNotificationActionLimiter(overrides: {
+  windowMs?: number;
+  limit?: number;
+} = {}): RateLimitRequestHandler {
+  return createJsonRateLimiter({
+    windowMs: overrides.windowMs ?? 15 * 60 * 1000,
+    limit: overrides.limit ?? 15,
+    message:
+      'Too many notification queue action requests from this IP. Please try again later.',
+  });
+}
+
 export const {
   adminBootstrapLimiter,
   loginLimiter,
@@ -128,3 +176,7 @@ export const certificateVerifyLimiter = createCertificateVerifyLimiter();
 export const healthCheckLimiter = createHealthCheckLimiter();
 export const gmailOAuthSetupLimiter = createGmailOAuthSetupLimiter();
 export const adminTestEmailLimiter = createAdminTestEmailLimiter();
+export const preferenceUpdateLimiter = createPreferenceUpdateLimiter();
+export const invitationResponseLimiter = createInvitationResponseLimiter();
+export const shortageInviteLimiter = createShortageInviteLimiter();
+export const adminNotificationActionLimiter = createAdminNotificationActionLimiter();

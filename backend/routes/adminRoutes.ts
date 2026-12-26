@@ -13,6 +13,22 @@ import {
   triggerOfficialNgoVerification,
   updateNgoSignatoryAuthorization,
 } from '../controllers/adminController.ts';
+import {
+  getAdminEngagementOverview,
+  getAdminNotificationMetrics,
+  listAdminNotificationLogs,
+  retryAdminFailedNotificationLog,
+  triggerAdminDigestRun,
+  triggerAdminNotificationQueueBatch,
+} from '../controllers/adminNotificationController.ts';
+import {
+  exportAdminPlatformImpactReport,
+  getAdminPlatformAnalytics,
+  listAdminFeedback,
+  listAdminImpactReports,
+  moderateAdminFeedback,
+  verifyAdminImpactReport,
+} from '../controllers/expansionController.ts';
 import {getAdminHealthDiagnostics} from '../controllers/healthController.ts';
 import {
   getMcaDatasetImportDetail,
@@ -23,7 +39,10 @@ import {
 } from '../controllers/mcaDatasetController.ts';
 import {asyncHandler} from '../middleware/asyncHandler.ts';
 import {requireAuth, requireRole} from '../middleware/auth.ts';
-import {adminTestEmailLimiter} from '../middleware/rateLimit.ts';
+import {
+  adminNotificationActionLimiter,
+  adminTestEmailLimiter,
+} from '../middleware/rateLimit.ts';
 import {uploadMcaDatasetFile} from '../middleware/upload.ts';
 
 export function createAdminRouter(options?: {
@@ -39,6 +58,33 @@ export function createAdminRouter(options?: {
     '/mailer/test',
     testMailerLimiter,
     asyncHandler(sendAdminTestEmail)
+  );
+  adminRouter.get(
+    '/engagement/overview',
+    asyncHandler(getAdminEngagementOverview)
+  );
+  adminRouter.get(
+    '/notifications/metrics',
+    asyncHandler(getAdminNotificationMetrics)
+  );
+  adminRouter.get(
+    '/notifications/logs',
+    asyncHandler(listAdminNotificationLogs)
+  );
+  adminRouter.post(
+    '/notifications/logs/:logId/retry',
+    adminNotificationActionLimiter,
+    asyncHandler(retryAdminFailedNotificationLog)
+  );
+  adminRouter.post(
+    '/notifications/process-queue',
+    adminNotificationActionLimiter,
+    asyncHandler(triggerAdminNotificationQueueBatch)
+  );
+  adminRouter.post(
+    '/notifications/run-digests',
+    adminNotificationActionLimiter,
+    asyncHandler(triggerAdminDigestRun)
   );
   adminRouter.get('/verifications', asyncHandler(listVerifications));
   adminRouter.get(
@@ -91,6 +137,19 @@ export function createAdminRouter(options?: {
     asyncHandler(rollbackMcaDatasetBatch)
   );
   adminRouter.get('/mca-datasets/lookup', asyncHandler(lookupMcaSnapshotCin));
+
+  adminRouter.get('/analytics', asyncHandler(getAdminPlatformAnalytics));
+  adminRouter.get('/feedback', asyncHandler(listAdminFeedback));
+  adminRouter.patch('/feedback/:feedbackId/moderate', asyncHandler(moderateAdminFeedback));
+  adminRouter.get('/impact-reports', asyncHandler(listAdminImpactReports));
+  adminRouter.patch(
+    '/impact-reports/:reportId/verify',
+    asyncHandler(verifyAdminImpactReport)
+  );
+  adminRouter.get(
+    '/impact-reports/export',
+    asyncHandler(exportAdminPlatformImpactReport)
+  );
 
   return adminRouter;
 }

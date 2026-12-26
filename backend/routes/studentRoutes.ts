@@ -4,6 +4,16 @@ import {
   listStudentCertificates,
 } from '../controllers/certificateController.ts';
 import {
+  acceptStudentWaitlistOffer,
+  getStudentEngagementHistory,
+  getStudentPreferences,
+  listStudentInvitations,
+  listStudentRecommendations,
+  resetStudentPreferences,
+  respondToInvitation,
+  updateStudentPreferences,
+} from '../controllers/engagementController.ts';
+import {
   cancelStudentRegistration,
   getStudentCredits,
   getStudentProfile,
@@ -13,8 +23,23 @@ import {
   updateStudentProfile,
   updateStudentTaskStatus,
 } from '../controllers/studentController.ts';
+import {
+  downloadStudentEventIcs,
+  getStudentAnalytics,
+  getStudentEventCalendarLinks,
+  getStudentPortfolioSettings,
+  listStudentFeedback,
+  listStudentQrCheckIns,
+  scanStudentQrCode,
+  submitStudentFeedback,
+  updateStudentPortfolioSettings,
+} from '../controllers/expansionController.ts';
 import {asyncHandler} from '../middleware/asyncHandler.ts';
 import {requireAuth, requireRole} from '../middleware/auth.ts';
+import {
+  invitationResponseLimiter,
+  preferenceUpdateLimiter,
+} from '../middleware/rateLimit.ts';
 
 const studentRouter = Router();
 
@@ -23,10 +48,40 @@ studentRouter.use(requireAuth, requireRole('student'));
 studentRouter.get('/profile', asyncHandler(getStudentProfile));
 studentRouter.patch('/profile', asyncHandler(updateStudentProfile));
 
+studentRouter.get('/preferences', asyncHandler(getStudentPreferences));
+studentRouter.put(
+  '/preferences',
+  preferenceUpdateLimiter,
+  asyncHandler(updateStudentPreferences)
+);
+studentRouter.patch(
+  '/preferences',
+  preferenceUpdateLimiter,
+  asyncHandler(updateStudentPreferences)
+);
+studentRouter.post(
+  '/preferences/reset',
+  preferenceUpdateLimiter,
+  asyncHandler(resetStudentPreferences)
+);
+studentRouter.get('/recommendations', asyncHandler(listStudentRecommendations));
+
+studentRouter.get('/invitations', asyncHandler(listStudentInvitations));
+studentRouter.post(
+  '/invitations/:invitationId/respond',
+  invitationResponseLimiter,
+  asyncHandler(respondToInvitation)
+);
+studentRouter.get('/engagement-history', asyncHandler(getStudentEngagementHistory));
+
 studentRouter.get('/registrations', asyncHandler(listStudentRegistrations));
 studentRouter.patch(
   '/registrations/:registrationId/cancel',
   asyncHandler(cancelStudentRegistration)
+);
+studentRouter.post(
+  '/registrations/:registrationId/accept-waitlist-offer',
+  asyncHandler(acceptStudentWaitlistOffer)
 );
 
 studentRouter.get('/tasks', asyncHandler(listStudentTasks));
@@ -39,6 +94,22 @@ studentRouter.get('/certificates', asyncHandler(listStudentCertificates));
 studentRouter.get(
   '/certificates/:certificateId/pdf',
   asyncHandler(downloadStudentCertificatePdf)
+);
+
+studentRouter.get('/analytics', asyncHandler(getStudentAnalytics));
+studentRouter.get('/portfolio', asyncHandler(getStudentPortfolioSettings));
+studentRouter.put('/portfolio', asyncHandler(updateStudentPortfolioSettings));
+studentRouter.get('/qr-attendance', asyncHandler(listStudentQrCheckIns));
+studentRouter.post('/qr-attendance/scan', asyncHandler(scanStudentQrCode));
+studentRouter.get('/feedback', asyncHandler(listStudentFeedback));
+studentRouter.post('/events/:eventId/feedback', asyncHandler(submitStudentFeedback));
+studentRouter.get(
+  '/events/:eventId/calendar-links',
+  asyncHandler(getStudentEventCalendarLinks)
+);
+studentRouter.get(
+  '/events/:eventId/calendar.ics',
+  asyncHandler(downloadStudentEventIcs)
 );
 
 export default studentRouter;

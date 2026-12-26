@@ -22,6 +22,7 @@ import {
   recordCertificateRevocationSideEffects,
   revokeIssuedCertificateForReversalInSession,
 } from './certificateService.ts';
+import {enqueueEmailForExistingNotification} from './notificationService.ts';
 
 function createServiceError(message: string, statusCode = 400): Error & {statusCode: number} {
   const err = new Error(message) as Error & {statusCode: number};
@@ -294,12 +295,26 @@ export async function issueCreditsForVerifiedAttendance(
     ipAddress: params.ipAddress || '',
   });
 
-  await Notification.create({
+  const notif = await Notification.create({
     recipientUserId: attendance.studentUserId,
     title: `Earned ${finalTx.credits} Volunteer Credits`,
     message: `You were awarded ${finalTx.credits} volunteer credits for '${event.title}' (${finalTx.ruleApplied}). Total balance: ${totalCredits}.`,
     type: 'credit',
     relatedEntityId: String(finalTx._id),
+  });
+
+  await enqueueEmailForExistingNotification({
+    recipientUserId: attendance.studentUserId,
+    notificationId: notif?._id || null,
+    type: 'credit',
+    category: 'transactional',
+    priority: 'important',
+    eventId: event._id,
+    title: `Earned ${finalTx.credits} Volunteer Credits`,
+    message: `You were awarded ${finalTx.credits} volunteer credits for '${event.title}' (${finalTx.ruleApplied}). Total balance: ${totalCredits}.`,
+    dedupeKey: `credit:earned:${String(finalTx._id)}`,
+    deepLink: '/dashboard?tab=credits',
+    badgeText: 'Credit Update',
   });
 
   return {
@@ -541,12 +556,26 @@ export async function reverseCreditsForAttendance(
     ipAddress: params.ipAddress || '',
   });
 
-  await Notification.create({
+  const revNotif = await Notification.create({
     recipientUserId: attendance.studentUserId,
     title: `Volunteer Credit Adjustment (${event.title})`,
     message: `${Math.abs(finalReversal.credits)} volunteer credits from '${event.title}' were reversed. Reason: ${cleanReason}. Updated balance: ${totalCredits}.`,
     type: 'credit',
     relatedEntityId: String(finalReversal._id),
+  });
+
+  await enqueueEmailForExistingNotification({
+    recipientUserId: attendance.studentUserId,
+    notificationId: revNotif?._id || null,
+    type: 'credit',
+    category: 'transactional',
+    priority: 'important',
+    eventId: event._id,
+    title: `Volunteer Credit Adjustment (${event.title})`,
+    message: `${Math.abs(finalReversal.credits)} volunteer credits from '${event.title}' were reversed. Reason: ${cleanReason}. Updated balance: ${totalCredits}.`,
+    dedupeKey: `credit:reversal:${String(finalReversal._id)}`,
+    deepLink: '/dashboard?tab=credits',
+    badgeText: 'Credit Adjustment',
   });
 
   if (wasRevokedNow && revokedCertificate) {

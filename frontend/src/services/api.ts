@@ -813,7 +813,7 @@ export async function rollbackMcaDatasetImportApi(
 
 export type EventStatus = 'draft' | 'published' | 'ongoing' | 'completed' | 'cancelled';
 export type CreditAwardMode = 'per_event' | 'per_hour';
-export type RegistrationStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
+export type RegistrationStatus = 'pending' | 'waitlisted' | 'approved' | 'rejected' | 'cancelled';
 export type TaskPriority = 'low' | 'medium' | 'high';
 export type TaskStatus = 'assigned' | 'in_progress' | 'completed';
 export type AttendanceStatus = 'present' | 'absent' | 'excused';
@@ -848,6 +848,8 @@ export interface EventDto {
   endDate: string;
   registrationDeadline: string;
   maxVolunteers: number;
+  minVolunteers?: number | null;
+  waitlistEnabled?: boolean;
   registeredCount: number;
   creditAwardMode: CreditAwardMode;
   creditsOffered: number;
@@ -894,6 +896,10 @@ export interface StudentRegistrationItemDto {
   rejectionReason?: string;
   cancelledAt?: string | null;
   cancellationReason?: string;
+  waitlistPosition?: number | null;
+  waitlistedAt?: string | null;
+  seatOfferedAt?: string | null;
+  seatOfferExpiresAt?: string | null;
   event: {
     _id: string;
     title: string;
@@ -2169,7 +2175,14 @@ export type NotificationType =
   | 'task'
   | 'attendance'
   | 'credit'
-  | 'certificate';
+  | 'certificate'
+  | 'invitation'
+  | 'event_update'
+  | 'waitlist'
+  | 'reminder';
+
+export type NotificationPriority = 'normal' | 'important';
+export type NotificationCategory = 'transactional' | 'promotional' | 'system';
 
 export interface NotificationDto {
   _id: string;
@@ -2177,9 +2190,14 @@ export interface NotificationDto {
   title: string;
   message: string;
   type: NotificationType;
+  priority?: NotificationPriority;
+  category?: NotificationCategory;
   isRead: boolean;
   emailSent: boolean;
+  emailError?: string | null;
   relatedEntityId?: string | null;
+  eventId?: string | null;
+  deepLink?: string | null;
   createdAt: string;
 }
 
@@ -2248,6 +2266,1627 @@ export async function markAllNotificationsReadApi(
   });
   return parseApiResponse(res);
 }
+
+// ============================================================================
+// Phase 6 — Student Engagement, Preferences, Invitations, Waitlist, NGO & Admin
+// ============================================================================
+
+export type VolunteeringMode = 'online' | 'offline' | 'both';
+export type NotificationFrequency = 'immediate' | 'daily' | 'weekly' | 'important_only';
+export type InvitationStatus = 'unanswered' | 'yes' | 'no' | 'maybe' | 'expired';
+export type InvitationResponseOption = 'yes' | 'no' | 'maybe';
+export type DeclineReason =
+  | 'date_timing_conflict'
+  | 'location_too_far'
+  | 'not_interested_activity'
+  | 'skills_mismatch'
+  | 'other';
+
+export interface QuietHoursDto {
+  enabled: boolean;
+  startHour: number;
+  endHour: number;
+  timezone: string;
+}
+
+export interface StudentNotificationPrefsDto {
+  frequency: NotificationFrequency;
+  pausePromotional: boolean;
+  emailEnabled: boolean;
+  quietHours: QuietHoursDto;
+}
+
+export interface StudentPreferencesDto {
+  preferredCategories: string[];
+  skills: string[];
+  qualifications: string[];
+  preferredLocations: string[];
+  preferredDays: string[];
+  preferredTimings: string[];
+  volunteeringMode: VolunteeringMode;
+  allowMaybeReminders: boolean;
+  notificationPreferences: StudentNotificationPrefsDto;
+  resetAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface StudentPreferencesResponse {
+  success: boolean;
+  message?: string;
+  preferences: StudentPreferencesDto;
+  learnedAffinities: Record<string, number>;
+  profileSkills: string[];
+  options: {
+    categories: string[];
+    daysOfWeek: string[];
+    timingSlots: string[];
+    volunteeringModes: VolunteeringMode[];
+    notificationFrequencies: NotificationFrequency[];
+  };
+}
+
+export interface RecommendedEventItemDto {
+  _id: string;
+  eventId: string;
+  score: number;
+  scoreBreakdown: Record<string, number>;
+  matchReasons: string[];
+  computedAt: string;
+  event: {
+    _id: string;
+    title: string;
+    description: string;
+    category: string;
+    location: string;
+    isRemote: boolean;
+    startDate: string;
+    endDate: string;
+    registrationDeadline: string;
+    timingSlot?: string;
+    maxVolunteers: number;
+    registeredCount: number;
+    spotsRemaining: number;
+    creditAwardMode: CreditAwardMode;
+    creditsOffered: number;
+    maxCreditsPerEvent: number;
+    requiredSkills: string[];
+    requiredQualifications: string[];
+    status: EventStatus;
+    ngo: EventSummaryNgoDto | null;
+  };
+}
+
+export interface StudentInvitationItemDto {
+  _id: string;
+  eventId: string;
+  ngoUserId: string;
+  matchScore: number;
+  matchReasons: string[];
+  status: InvitationStatus;
+  round: number;
+  source: string;
+  invitedAt: string;
+  respondedAt?: string | null;
+  expiresAt?: string | null;
+  event: {
+    _id: string;
+    title: string;
+    description: string;
+    category: string;
+    location: string;
+    isRemote: boolean;
+    startDate: string;
+    endDate: string;
+    registrationDeadline: string;
+    maxVolunteers: number;
+    registeredCount: number;
+    spotsRemaining: number;
+    isFull: boolean;
+    status: EventStatus;
+    creditAwardMode: CreditAwardMode;
+    creditsOffered: number;
+    waitlistEnabled?: boolean;
+  } | null;
+  ngo: {
+    organizationName: string;
+    organizationType: string;
+    city: string;
+    state?: string;
+  } | null;
+  myResponse: {
+    response: InvitationResponseOption;
+    declineReason: string;
+    declineNote: string;
+    reminderRequested: boolean;
+    respondedAt: string;
+    historyCount: number;
+  } | null;
+  registration: {
+    _id: string;
+    status: string;
+    waitlistPosition: number | null;
+    seatOfferExpiresAt: string | null;
+  } | null;
+}
+
+export interface StudentEngagementHistoryResponse {
+  success: boolean;
+  responses: Array<{
+    _id: string;
+    eventId: string;
+    invitationId: string;
+    response: InvitationResponseOption;
+    declineReason?: string;
+    declineNote?: string;
+    reminderRequested?: boolean;
+    respondedAt: string;
+    history?: Array<{
+      previousResponse?: string;
+      response: string;
+      changedAt: string;
+    }>;
+    event: {
+      _id: string;
+      title: string;
+      category: string;
+      location: string;
+      isRemote: boolean;
+      startDate: string;
+      endDate: string;
+      status: EventStatus;
+    } | null;
+  }>;
+  completedVolunteering: Array<{
+    registrationId: string;
+    status: string;
+    registeredAt: string;
+    event: {
+      _id: string;
+      title: string;
+      category: string;
+      location: string;
+      isRemote: boolean;
+      startDate: string;
+      endDate: string;
+      status: EventStatus;
+    } | null;
+  }>;
+  pagination: PaginationDto;
+}
+
+export async function fetchStudentPreferencesApi(
+  token: string | null
+): Promise<StudentPreferencesResponse> {
+  const res = await apiFetch('/api/student/preferences', {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function updateStudentPreferencesApi(
+  token: string | null,
+  payload: Partial<{
+    preferredCategories: string[];
+    skills: string[];
+    qualifications: string[];
+    preferredLocations: string[];
+    preferredDays: string[];
+    preferredTimings: string[];
+    volunteeringMode: VolunteeringMode;
+    allowMaybeReminders: boolean;
+    notificationPreferences: Partial<StudentNotificationPrefsDto>;
+  }>
+): Promise<StudentPreferencesResponse> {
+  const res = await apiFetch('/api/student/preferences', {
+    method: 'PUT',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders(token),
+    },
+    body: JSON.stringify(payload),
+  });
+  return parseApiResponse(res);
+}
+
+export async function resetStudentPreferencesApi(
+  token: string | null,
+  clearLearnedAffinities = true
+): Promise<StudentPreferencesResponse> {
+  const res = await apiFetch('/api/student/preferences/reset', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders(token),
+    },
+    body: JSON.stringify({clearLearnedAffinities}),
+  });
+  return parseApiResponse(res);
+}
+
+export async function fetchStudentRecommendationsApi(
+  token: string | null,
+  query: {page?: number; limit?: number; category?: string; minScore?: number; refresh?: boolean} = {}
+): Promise<{
+  success: boolean;
+  recommendations: RecommendedEventItemDto[];
+  pagination: PaginationDto;
+}> {
+  const params = new URLSearchParams();
+  if (query.page) params.set('page', String(query.page));
+  if (query.limit) params.set('limit', String(query.limit));
+  if (query.category) params.set('category', query.category);
+  if (typeof query.minScore === 'number') params.set('minScore', String(query.minScore));
+  if (query.refresh) params.set('refresh', 'true');
+  const qs = params.toString();
+  const res = await apiFetch(`/api/student/recommendations${qs ? `?${qs}` : ''}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function fetchStudentInvitationsApi(
+  token: string | null,
+  query: {status?: InvitationStatus | ''; page?: number; limit?: number} = {}
+): Promise<{
+  success: boolean;
+  invitations: StudentInvitationItemDto[];
+  pagination: PaginationDto;
+}> {
+  const params = new URLSearchParams();
+  if (query.status) params.set('status', query.status);
+  if (query.page) params.set('page', String(query.page));
+  if (query.limit) params.set('limit', String(query.limit));
+  const qs = params.toString();
+  const res = await apiFetch(`/api/student/invitations${qs ? `?${qs}` : ''}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function respondToInvitationApi(
+  token: string | null,
+  invitationId: string,
+  payload: {
+    response: InvitationResponseOption;
+    declineReason?: DeclineReason | '';
+    declineNote?: string;
+    reminderRequested?: boolean;
+  }
+): Promise<{
+  success: boolean;
+  message: string;
+  nextStep?: string | null;
+}> {
+  const res = await apiFetch(
+    `/api/student/invitations/${encodeURIComponent(invitationId)}/respond`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders(token),
+      },
+      body: JSON.stringify(payload),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function fetchStudentEngagementHistoryApi(
+  token: string | null,
+  query: {page?: number; limit?: number} = {}
+): Promise<StudentEngagementHistoryResponse> {
+  const params = new URLSearchParams();
+  if (query.page) params.set('page', String(query.page));
+  if (query.limit) params.set('limit', String(query.limit));
+  const qs = params.toString();
+  const res = await apiFetch(`/api/student/engagement-history${qs ? `?${qs}` : ''}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function acceptStudentWaitlistOfferApi(
+  token: string | null,
+  registrationId: string
+): Promise<{success: boolean; message: string; registeredCount: number}> {
+  const res = await apiFetch(
+    `/api/student/registrations/${encodeURIComponent(registrationId)}/accept-waitlist-offer`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: authHeaders(token),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+// --- NGO Engagement, Shortage, Waitlist & Update History APIs ---
+
+export interface NgoEventInvitationsSummaryDto {
+  statusCounts: {
+    total: number;
+    unanswered: number;
+    yes: number;
+    no: number;
+    maybe: number;
+    expired: number;
+  };
+  declineReasonCounts: Record<string, number>;
+  declineReasonLabels: Record<string, string>;
+}
+
+export interface NgoEventShortageDto {
+  eventId: string;
+  status: EventStatus;
+  maxVolunteers: number;
+  minVolunteers: number | null;
+  approvedCount: number;
+  pendingCount: number;
+  waitlistedCount: number;
+  completedCount?: number;
+  totalApplications: number;
+  vacancies: number;
+  belowMinVolunteers: boolean;
+  minShortfall: number;
+  isShortage: boolean;
+  alreadyInvitedCount: number;
+  uninvitedEligibleCount: number;
+  recommendedActions: string[];
+}
+
+export interface NgoWaitlistItemDto {
+  _id: string;
+  waitlistPosition: number | null;
+  waitlistedAt: string;
+  seatOfferedAt: string | null;
+  seatOfferExpiresAt: string | null;
+  offerStatus: 'active' | 'expired' | 'none';
+  volunteer: {
+    studentUserId: string;
+    uniquePlatformId: string | null;
+    fullName: string;
+    institution: string;
+    department: string;
+    yearOfStudy: string;
+    skills: string[];
+    totalCredits: number;
+  } | null;
+}
+
+export interface NgoEventUpdateItemDto {
+  _id: string;
+  eventId: string;
+  changeType: string;
+  summary: string;
+  previousValues: Record<string, unknown>;
+  newValues: Record<string, unknown>;
+  affectedCount: number;
+  notifiedCount: number;
+  createdAt: string;
+}
+
+export async function fetchNgoEventInvitationsApi(
+  token: string | null,
+  eventId: string,
+  query: {status?: InvitationStatus | ''; page?: number; limit?: number} = {}
+): Promise<{
+  success: boolean;
+  summary: NgoEventInvitationsSummaryDto;
+  invitations: Array<{
+    _id: string;
+    matchScore: number;
+    status: InvitationStatus;
+    round: number;
+    source: string;
+    invitedAt: string;
+    respondedAt: string | null;
+    responseSummary: {
+      response: InvitationResponseOption;
+      declineReason: string;
+      reminderRequested: boolean;
+      respondedAt: string;
+    } | null;
+    volunteer: {
+      studentUserId: string;
+      uniquePlatformId: string | null;
+      fullName: string;
+      institution: string;
+      department: string;
+      yearOfStudy: string;
+      skills: string[];
+      totalCredits: number;
+    } | null;
+  }>;
+  pagination: PaginationDto;
+}> {
+  const params = new URLSearchParams();
+  if (query.status) params.set('status', query.status);
+  if (query.page) params.set('page', String(query.page));
+  if (query.limit) params.set('limit', String(query.limit));
+  const qs = params.toString();
+  const res = await apiFetch(
+    `/api/ngo/events/${encodeURIComponent(eventId)}/invitations${qs ? `?${qs}` : ''}`,
+    {
+      method: 'GET',
+      credentials: 'include',
+      headers: authHeaders(token),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function fetchNgoEventShortageApi(
+  token: string | null,
+  eventId: string
+): Promise<{success: boolean; shortage: NgoEventShortageDto}> {
+  const res = await apiFetch(
+    `/api/ngo/events/${encodeURIComponent(eventId)}/shortage`,
+    {
+      method: 'GET',
+      credentials: 'include',
+      headers: authHeaders(token),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function sendNgoTargetedInvitationsApi(
+  token: string | null,
+  eventId: string,
+  limit?: number
+): Promise<{
+  success: boolean;
+  message: string;
+  round: number;
+  invitedCount: number;
+  skippedDuplicateCount: number;
+}> {
+  const res = await apiFetch(
+    `/api/ngo/events/${encodeURIComponent(eventId)}/invitations/send-targeted`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders(token),
+      },
+      body: JSON.stringify(limit ? {limit} : {}),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function extendNgoEventDeadlineApi(
+  token: string | null,
+  eventId: string,
+  registrationDeadline: string
+): Promise<{success: boolean; message: string; event: EventDto}> {
+  const res = await apiFetch(
+    `/api/ngo/events/${encodeURIComponent(eventId)}/deadline`,
+    {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders(token),
+      },
+      body: JSON.stringify({registrationDeadline}),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function adjustNgoEventCapacityApi(
+  token: string | null,
+  eventId: string,
+  payload: {maxVolunteers?: number; minVolunteers?: number | null}
+): Promise<{success: boolean; message: string; event: EventDto}> {
+  const res = await apiFetch(
+    `/api/ngo/events/${encodeURIComponent(eventId)}/capacity`,
+    {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders(token),
+      },
+      body: JSON.stringify(payload),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function fetchNgoEventWaitlistApi(
+  token: string | null,
+  eventId: string,
+  query: {page?: number; limit?: number} = {}
+): Promise<{
+  success: boolean;
+  waitlist: NgoWaitlistItemDto[];
+  capacity: {
+    maxVolunteers: number;
+    registeredCount: number;
+    spotsRemaining: number;
+  };
+  pagination: PaginationDto;
+}> {
+  const params = new URLSearchParams();
+  if (query.page) params.set('page', String(query.page));
+  if (query.limit) params.set('limit', String(query.limit));
+  const qs = params.toString();
+  const res = await apiFetch(
+    `/api/ngo/events/${encodeURIComponent(eventId)}/waitlist${qs ? `?${qs}` : ''}`,
+    {
+      method: 'GET',
+      credentials: 'include',
+      headers: authHeaders(token),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function promoteNgoEventWaitlistApi(
+  token: string | null,
+  eventId: string,
+  count = 1
+): Promise<{
+  success: boolean;
+  message: string;
+  offeredCount: number;
+  expiredClearedCount: number;
+}> {
+  const res = await apiFetch(
+    `/api/ngo/events/${encodeURIComponent(eventId)}/waitlist/promote`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders(token),
+      },
+      body: JSON.stringify({count}),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function fetchNgoEventUpdatesApi(
+  token: string | null,
+  eventId: string,
+  query: {page?: number; limit?: number} = {}
+): Promise<{
+  success: boolean;
+  updates: NgoEventUpdateItemDto[];
+  pagination: PaginationDto;
+}> {
+  const params = new URLSearchParams();
+  if (query.page) params.set('page', String(query.page));
+  if (query.limit) params.set('limit', String(query.limit));
+  const qs = params.toString();
+  const res = await apiFetch(
+    `/api/ngo/events/${encodeURIComponent(eventId)}/updates${qs ? `?${qs}` : ''}`,
+    {
+      method: 'GET',
+      credentials: 'include',
+      headers: authHeaders(token),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+// --- Admin Platform Engagement & Notification Monitoring APIs ---
+
+export interface AdminEngagementOverviewDto {
+  invitations: {
+    total: number;
+    unanswered: number;
+    yes: number;
+    no: number;
+    maybe: number;
+    expired: number;
+  };
+  responses: {
+    total: number;
+    yes: number;
+    no: number;
+    maybe: number;
+  };
+  events: {
+    total: number;
+    draft: number;
+    published: number;
+    ongoing: number;
+    completed: number;
+    cancelled: number;
+  };
+  participation: {
+    totalRegistrations: number;
+    approvedRegistrations: number;
+    waitlistedRegistrations: number;
+    completedParticipants: number;
+  };
+}
+
+export interface AdminNotificationMetricsDto {
+  totalNotifications: number;
+  inAppUnreadCount: number;
+  emails: {
+    total: number;
+    sent: number;
+    pending: number;
+    processing: number;
+    failed: number;
+    skippedPromotionalOrPref: number;
+    skippedQuietHours: number;
+    deferredDigest: number;
+    totalRetryAttempts: number;
+  };
+  digests: {
+    dailyQueued: number;
+    dailySent: number;
+    weeklyQueued: number;
+    weeklySent: number;
+    lastDigest: {
+      digestForDate: string | null;
+      status: string;
+      createdAt: string;
+      sentAt: string | null;
+    } | null;
+  };
+  recentFailures: Array<{
+    id: string;
+    notificationType: string;
+    category: string;
+    priority: string;
+    attempts: number;
+    maxAttempts: number;
+    status: string;
+    lastError: string | null;
+    updatedAt: string;
+  }>;
+  mailer: {
+    provider: string;
+    configured: boolean;
+    gmailConfigured: boolean;
+  };
+  worker: {
+    running: boolean;
+    tickInFlight: boolean;
+    digestInFlight: boolean;
+    lastTickAt: string | null;
+    lastRecoveryCount: number;
+  };
+}
+
+export interface AdminNotificationLogItemDto {
+  id: string;
+  channel: string;
+  category: string;
+  priority: string;
+  notificationType: string;
+  subject: string;
+  status: string;
+  attempts: number;
+  maxAttempts: number;
+  nextAttemptAt: string | null;
+  sentAt: string | null;
+  digestForDate: string | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export async function fetchAdminEngagementOverviewApi(
+  token: string | null
+): Promise<{success: boolean; overview: AdminEngagementOverviewDto}> {
+  const res = await apiFetch('/api/admin/engagement/overview', {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function fetchAdminNotificationMetricsApi(
+  token: string | null
+): Promise<{success: boolean; metrics: AdminNotificationMetricsDto}> {
+  const res = await apiFetch('/api/admin/notifications/metrics', {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function fetchAdminNotificationLogsApi(
+  token: string | null,
+  query: {status?: string; channel?: string; notificationType?: string; page?: number; limit?: number} = {}
+): Promise<{
+  success: boolean;
+  logs: AdminNotificationLogItemDto[];
+  pagination: PaginationDto;
+}> {
+  const params = new URLSearchParams();
+  if (query.status) params.set('status', query.status);
+  if (query.channel) params.set('channel', query.channel);
+  if (query.notificationType) params.set('notificationType', query.notificationType);
+  if (query.page) params.set('page', String(query.page));
+  if (query.limit) params.set('limit', String(query.limit));
+  const qs = params.toString();
+  const res = await apiFetch(`/api/admin/notifications/logs${qs ? `?${qs}` : ''}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function retryAdminNotificationLogApi(
+  token: string | null,
+  logId: string
+): Promise<{success: boolean; message: string}> {
+  const res = await apiFetch(
+    `/api/admin/notifications/logs/${encodeURIComponent(logId)}/retry`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: authHeaders(token),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function processAdminNotificationQueueApi(
+  token: string | null,
+  batchSize = 10
+): Promise<{
+  success: boolean;
+  message: string;
+  claimed: number;
+  sent: number;
+  retried: number;
+  failed: number;
+}> {
+  const res = await apiFetch('/api/admin/notifications/process-queue', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders(token),
+    },
+    body: JSON.stringify({batchSize}),
+  });
+  return parseApiResponse(res);
+}
+
+export async function triggerAdminDigestRunApi(
+  token: string | null,
+  frequency: 'daily' | 'weekly' | 'both' = 'both'
+): Promise<{success: boolean; message: string; results: Record<string, unknown>}> {
+  const res = await apiFetch('/api/admin/notifications/run-digests', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders(token),
+    },
+    body: JSON.stringify({frequency}),
+  });
+  return parseApiResponse(res);
+}
+
+// ============================================================================
+// Expansion — Volunteer Analytics, Badges, Portfolio, QR, Feedback, Impact & Calendar
+// ============================================================================
+
+export interface BadgeAwardDto {
+  code: string;
+  label: string;
+  description: string;
+  tier: 'bronze' | 'silver' | 'gold' | 'platinum';
+  earnedAt: string;
+}
+
+export interface BadgeProgressItemDto {
+  code: string;
+  label: string;
+  description: string;
+  tier: 'bronze' | 'silver' | 'gold' | 'platinum';
+  earned: boolean;
+  earnedAt: string | null;
+  current: number;
+  target: number;
+  percent: number;
+}
+
+export interface VerifiedStudentMetricsDto {
+  verifiedEvents: number;
+  verifiedHours: number;
+  distinctCategories: number;
+  issuedCertificates: number;
+  netCredits: number;
+}
+
+export interface StudentAnalyticsDto {
+  applications: {
+    submitted: number;
+    accepted: number;
+    rejected: number;
+    pending: number;
+    withdrawn: number;
+    waitlisted: number;
+    acceptanceRate: number;
+  };
+  attendance: {
+    attended: number;
+    attendedVerified: number;
+    attendedMarkedOnly: number;
+    missed: number;
+    excused: number;
+    attendancePercentage: number;
+    verifiedHours: number;
+  };
+  achievements: {
+    netCredits: number;
+    issuedCertificates: number;
+    revokedCertificates: number;
+    badgesEarned: number;
+    badges: BadgeAwardDto[];
+    badgeProgress: BadgeProgressItemDto[];
+  };
+  monthlyTrends: Array<{month: string; hours: number; events: number; applications: number}>;
+  yearlyTrends: Array<{year: string; hours: number; events: number}>;
+  categoryBreakdown: Array<{category: string; events: number; hours: number; applications: number}>;
+}
+
+export interface StudentPortfolioSettingsDto {
+  fullName: string;
+  institution: string;
+  department: string;
+  yearOfStudy: string;
+  bio: string;
+  skills: string[];
+  totalCredits: number;
+  portfolioPublic: boolean;
+  portfolioSlug: string;
+  portfolioHeadline: string;
+  portfolioShowSkills: boolean;
+  portfolioShowCertificates: boolean;
+  portfolioShowEvents: boolean;
+  portfolioShowBadges: boolean;
+  metrics: VerifiedStudentMetricsDto;
+  badges: BadgeAwardDto[];
+  badgeProgress: BadgeProgressItemDto[];
+}
+
+export interface PublicPortfolioDto {
+  slug: string;
+  fullName: string;
+  headline: string;
+  institution: string;
+  department: string;
+  yearOfStudy: string;
+  bio: string;
+  metrics: VerifiedStudentMetricsDto;
+  skills: string[];
+  badges: BadgeAwardDto[];
+  completedEvents: Array<{
+    title: string;
+    category: string;
+    date: string | null;
+    hoursServed: number;
+  }>;
+  certificates: Array<{
+    certificateCode: string;
+    eventTitle: string;
+    ngoName: string;
+    hoursServed: number;
+    issuedAt: string;
+  }>;
+}
+
+export interface QrSessionItemDto {
+  id: string;
+  purpose: 'check_in' | 'check_out';
+  validFrom: string;
+  expiresAt: string;
+  revokedAt: string | null;
+  usedCount: number;
+  isActive: boolean;
+}
+
+export interface NgoQrCheckInItemDto {
+  id: string;
+  studentName: string;
+  institution: string;
+  checkInAt: string;
+  checkOutAt: string | null;
+  calculatedHours: number;
+  status: 'checked_in' | 'checked_out' | 'confirmed';
+}
+
+export interface StudentQrCheckInItemDto {
+  id: string;
+  eventId: string;
+  eventTitle: string;
+  checkInAt: string;
+  checkOutAt: string | null;
+  calculatedHours: number;
+  status: 'checked_in' | 'checked_out' | 'confirmed';
+}
+
+export interface StudentFeedbackItemDto {
+  id: string;
+  eventId: string;
+  eventTitle: string;
+  organizationRating: number;
+  managementRating: number;
+  communicationRating: number;
+  safetyRating: number;
+  overallRating: number;
+  comment: string;
+  moderationStatus: 'published' | 'flagged' | 'hidden';
+  createdAt: string;
+}
+
+export interface NgoEventFeedbackResponse {
+  success: boolean;
+  summary: {
+    totalReviews: number;
+    averageOverall: number;
+    averageOrganization: number;
+    averageManagement: number;
+    averageCommunication: number;
+    averageSafety: number;
+  };
+  comments: Array<{
+    id: string;
+    overallRating: number;
+    comment: string;
+    submittedAt: string;
+  }>;
+}
+
+export interface AdminFeedbackItemDto {
+  id: string;
+  eventId: string;
+  eventTitle: string;
+  organizationRating: number;
+  managementRating: number;
+  communicationRating: number;
+  safetyRating: number;
+  overallRating: number;
+  comment: string;
+  moderationStatus: 'published' | 'flagged' | 'hidden';
+  moderationNote: string;
+  createdAt: string;
+}
+
+export interface MeasurableOutcomeDto {
+  metric: string;
+  value: string;
+  unit: string;
+}
+
+export interface ImpactReportDto {
+  _id?: string;
+  eventId: string;
+  beneficiariesReached: number;
+  activitiesSummary: string;
+  measurableOutcomes: MeasurableOutcomeDto[];
+  evidenceNotes: string;
+  evidenceUrls: string[];
+  verificationStatus: 'reported' | 'verified' | 'rejected';
+  verificationNote?: string;
+  verifiedAt?: string | null;
+  updatedAt?: string;
+}
+
+export interface AdminImpactReportItemDto {
+  id: string;
+  eventId: string;
+  eventTitle: string;
+  category: string;
+  ngoName: string;
+  beneficiariesReached: number;
+  activitiesSummary: string;
+  measurableOutcomes: MeasurableOutcomeDto[];
+  evidenceNotes: string;
+  evidenceUrls: string[];
+  verifiedVolunteers: number;
+  verifiedHours: number;
+  verificationStatus: 'reported' | 'verified' | 'rejected';
+  verificationNote: string;
+  verifiedAt: string | null;
+  updatedAt: string;
+}
+
+export interface NgoAnalyticsDto {
+  applications: {
+    total: number;
+    accepted: number;
+    rejected: number;
+    pending: number;
+    withdrawn: number;
+    waitlisted: number;
+  };
+  recruitment: {
+    requiredVolunteers: number;
+    recruitedVolunteers: number;
+    attendedVolunteers: number;
+    fillRate: number;
+    returningVolunteers: number;
+    firstTimeVolunteers: number;
+  };
+  attendance: {
+    attended: number;
+    attendedVerified: number;
+    attendedMarkedOnly: number;
+    noShows: number;
+    attendancePercentage: number;
+    verifiedHours: number;
+  };
+  feedback: {
+    totalReviews: number;
+    averageOverall: number;
+    averageOrganization: number;
+    averageManagement: number;
+    averageCommunication: number;
+    averageSafety: number;
+  };
+  declineReasonCounts: Record<string, number>;
+  impactSummary: {
+    totalReports: number;
+    verifiedReports: number;
+    reportedBeneficiaries: number;
+    verifiedBeneficiaries: number;
+  };
+  eventBreakdown: Array<{
+    eventId: string;
+    title: string;
+    category: string;
+    status: string;
+    startDate: string;
+    requiredVolunteers: number;
+    applications: number;
+    accepted: number;
+    attended: number;
+    verifiedHours: number;
+    averageRating: number | null;
+    reviewCount: number;
+    impactStatus: string;
+    beneficiariesReached: number;
+  }>;
+  monthlyTrends: Array<{month: string; hours: number; attended: number; applications: number}>;
+  yearlyTrends: Array<{year: string; hours: number; attended: number; events: number}>;
+}
+
+export interface AdminPlatformAnalyticsDto {
+  users: {
+    totalUsers: number;
+    totalStudents: number;
+    totalNgos: number;
+    totalAdmins: number;
+    activeUsers: number;
+    studentProfiles: number;
+    ngoProfiles: number;
+    ngoApproved: number;
+    ngoPending: number;
+    ngoRejected: number;
+  };
+  events: {
+    total: number;
+    byStatus: Record<string, number>;
+    byCategory: Record<string, number>;
+    options: Array<{id: string; title: string; category: string}>;
+  };
+  applications: {
+    total: number;
+    accepted: number;
+    rejected: number;
+    pending: number;
+    withdrawn: number;
+    waitlisted: number;
+  };
+  attendance: {
+    verifiedAttendance: number;
+    noShows: number;
+    verifiedHours: number;
+    attendancePercentage: number;
+  };
+  impact: {
+    issuedCertificates: number;
+    revokedCertificates: number;
+    netCredits: number;
+    totalImpactReports: number;
+    pendingImpactReports: number;
+    verifiedImpactReports: number;
+    reportedBeneficiaries: number;
+    verifiedBeneficiaries: number;
+    publishedFeedbackCount: number;
+    flaggedFeedbackCount: number;
+  };
+  monthlyGrowth: Array<{month: string; users: number; events: number; verifiedHours: number}>;
+  yearlyGrowth: Array<{year: string; users: number; events: number; verifiedHours: number}>;
+}
+
+async function fetchGenericDownloadBlob(
+  url: string,
+  token: string | null,
+  fallbackFilename: string
+): Promise<{blob: Blob; filename: string}> {
+  const res = await apiFetch(url, {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  if (!res.ok) {
+    const errPayload = await res.json().catch(() => null);
+    const err = new Error(
+      errPayload?.error || `Download failed with HTTP ${res.status}`
+    ) as Error & {status?: number};
+    err.status = res.status;
+    throw err;
+  }
+  const cd = res.headers.get('content-disposition');
+  let filename = fallbackFilename;
+  if (cd) {
+    const m = cd.match(/filename="?([^";\r\n]+)"?/i);
+    if (m?.[1]) filename = m[1].trim().replace(/[^a-zA-Z0-9._-]+/g, '-');
+  }
+  return {blob: await res.blob(), filename};
+}
+
+export async function fetchStudentAnalyticsApi(
+  token: string | null,
+  filters: {from?: string; to?: string; category?: string} = {}
+): Promise<{success: boolean; analytics: StudentAnalyticsDto}> {
+  const p = new URLSearchParams();
+  if (filters.from) p.set('from', filters.from);
+  if (filters.to) p.set('to', filters.to);
+  if (filters.category) p.set('category', filters.category);
+  const qs = p.toString();
+  const res = await apiFetch(`/api/student/analytics${qs ? `?${qs}` : ''}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function fetchStudentPortfolioSettingsApi(
+  token: string | null
+): Promise<{success: boolean; portfolio: StudentPortfolioSettingsDto}> {
+  const res = await apiFetch('/api/student/portfolio', {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function updateStudentPortfolioSettingsApi(
+  token: string | null,
+  payload: {
+    portfolioPublic: boolean;
+    portfolioSlug?: string;
+    portfolioHeadline?: string;
+    portfolioShowSkills: boolean;
+    portfolioShowCertificates: boolean;
+    portfolioShowEvents: boolean;
+    portfolioShowBadges: boolean;
+  }
+): Promise<{success: boolean; message: string; portfolio: Partial<StudentPortfolioSettingsDto>}> {
+  const res = await apiFetch('/api/student/portfolio', {
+    method: 'PUT',
+    credentials: 'include',
+    headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+    body: JSON.stringify(payload),
+  });
+  return parseApiResponse(res);
+}
+
+export async function fetchPublicPortfolioApi(
+  slug: string
+): Promise<{success: boolean; portfolio: PublicPortfolioDto}> {
+  const res = await apiFetch(`/api/portfolios/${encodeURIComponent(slug)}`, {
+    method: 'GET',
+    credentials: 'include',
+  });
+  return parseApiResponse(res);
+}
+
+export async function scanStudentQrCodeApi(
+  token: string | null,
+  qrToken: string
+): Promise<{
+  success: boolean;
+  action: 'checked_in' | 'checked_out';
+  message: string;
+  record: Record<string, unknown>;
+}> {
+  const res = await apiFetch('/api/student/qr-attendance/scan', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+    body: JSON.stringify({token: qrToken}),
+  });
+  return parseApiResponse(res);
+}
+
+export async function fetchStudentQrCheckInsApi(
+  token: string | null
+): Promise<{success: boolean; checkIns: StudentQrCheckInItemDto[]}> {
+  const res = await apiFetch('/api/student/qr-attendance', {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function submitStudentFeedbackApi(
+  token: string | null,
+  eventId: string,
+  payload: {
+    organizationRating: number;
+    managementRating: number;
+    communicationRating: number;
+    safetyRating: number;
+    comment?: string;
+  }
+): Promise<{success: boolean; message: string; feedback: StudentFeedbackItemDto}> {
+  const res = await apiFetch(
+    `/api/student/events/${encodeURIComponent(eventId)}/feedback`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify(payload),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function fetchStudentFeedbackApi(
+  token: string | null
+): Promise<{success: boolean; feedback: StudentFeedbackItemDto[]}> {
+  const res = await apiFetch('/api/student/feedback', {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function fetchStudentEventCalendarLinksApi(
+  token: string | null,
+  eventId: string
+): Promise<{
+  success: boolean;
+  status: string;
+  googleCalendarUrl: string | null;
+  icsPath: string;
+}> {
+  const res = await apiFetch(
+    `/api/student/events/${encodeURIComponent(eventId)}/calendar-links`,
+    {
+      method: 'GET',
+      credentials: 'include',
+      headers: authHeaders(token),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function downloadStudentEventIcsApi(
+  token: string | null,
+  eventId: string
+): Promise<{blob: Blob; filename: string}> {
+  return fetchGenericDownloadBlob(
+    `/api/student/events/${encodeURIComponent(eventId)}/calendar.ics`,
+    token,
+    `volunteerly-event-${eventId}.ics`
+  );
+}
+
+export async function fetchNgoAnalyticsApi(
+  token: string | null,
+  filters: {from?: string; to?: string; category?: string; eventId?: string; status?: string} = {}
+): Promise<{success: boolean; analytics: NgoAnalyticsDto}> {
+  const p = new URLSearchParams();
+  if (filters.from) p.set('from', filters.from);
+  if (filters.to) p.set('to', filters.to);
+  if (filters.category) p.set('category', filters.category);
+  if (filters.eventId) p.set('eventId', filters.eventId);
+  if (filters.status) p.set('status', filters.status);
+  const qs = p.toString();
+  const res = await apiFetch(`/api/ngo/analytics${qs ? `?${qs}` : ''}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function downloadNgoAnalyticsReportApi(
+  token: string | null,
+  options: {
+    format: 'csv' | 'pdf';
+    scope: 'monthly' | 'yearly' | 'event';
+    from?: string;
+    to?: string;
+    category?: string;
+    eventId?: string;
+  }
+): Promise<{blob: Blob; filename: string}> {
+  const p = new URLSearchParams({format: options.format, scope: options.scope});
+  if (options.from) p.set('from', options.from);
+  if (options.to) p.set('to', options.to);
+  if (options.category) p.set('category', options.category);
+  if (options.eventId) p.set('eventId', options.eventId);
+  return fetchGenericDownloadBlob(
+    `/api/ngo/analytics/export?${p.toString()}`,
+    token,
+    `volunteerly-ngo-${options.scope}-report.${options.format}`
+  );
+}
+
+export async function createNgoQrSessionApi(
+  token: string | null,
+  eventId: string,
+  payload: {purpose: 'check_in' | 'check_out'; ttlMinutes?: number}
+): Promise<{
+  success: boolean;
+  message: string;
+  session: {
+    id: string;
+    purpose: 'check_in' | 'check_out';
+    token: string;
+    validFrom: string;
+    expiresAt: string;
+  };
+}> {
+  const res = await apiFetch(
+    `/api/ngo/events/${encodeURIComponent(eventId)}/qr-sessions`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify(payload),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function fetchNgoQrSessionsApi(
+  token: string | null,
+  eventId: string
+): Promise<{
+  success: boolean;
+  sessions: QrSessionItemDto[];
+  checkIns: NgoQrCheckInItemDto[];
+}> {
+  const res = await apiFetch(
+    `/api/ngo/events/${encodeURIComponent(eventId)}/qr-sessions`,
+    {
+      method: 'GET',
+      credentials: 'include',
+      headers: authHeaders(token),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function revokeNgoQrSessionApi(
+  token: string | null,
+  sessionId: string
+): Promise<{success: boolean; message: string}> {
+  const res = await apiFetch(
+    `/api/ngo/qr-sessions/${encodeURIComponent(sessionId)}/revoke`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: authHeaders(token),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function confirmNgoQrCheckInApi(
+  token: string | null,
+  qrCheckInId: string,
+  payload: {hoursServed?: number; notes?: string} = {}
+): Promise<{success: boolean; message: string}> {
+  const res = await apiFetch(
+    `/api/ngo/qr-check-ins/${encodeURIComponent(qrCheckInId)}/confirm`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify(payload),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function fetchNgoEventFeedbackApi(
+  token: string | null,
+  eventId: string
+): Promise<NgoEventFeedbackResponse> {
+  const res = await apiFetch(
+    `/api/ngo/events/${encodeURIComponent(eventId)}/feedback`,
+    {
+      method: 'GET',
+      credentials: 'include',
+      headers: authHeaders(token),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function fetchNgoImpactReportApi(
+  token: string | null,
+  eventId: string
+): Promise<{
+  success: boolean;
+  report: ImpactReportDto | null;
+  verifiedParticipation: {verifiedVolunteers: number; verifiedHours: number};
+}> {
+  const res = await apiFetch(
+    `/api/ngo/events/${encodeURIComponent(eventId)}/impact-report`,
+    {
+      method: 'GET',
+      credentials: 'include',
+      headers: authHeaders(token),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function upsertNgoImpactReportApi(
+  token: string | null,
+  eventId: string,
+  payload: {
+    beneficiariesReached: number;
+    activitiesSummary: string;
+    measurableOutcomes: MeasurableOutcomeDto[];
+    evidenceNotes?: string;
+    evidenceUrls?: string[];
+  }
+): Promise<{success: boolean; message: string; report: ImpactReportDto}> {
+  const res = await apiFetch(
+    `/api/ngo/events/${encodeURIComponent(eventId)}/impact-report`,
+    {
+      method: 'PUT',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify(payload),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function downloadNgoImpactReportApi(
+  token: string | null,
+  eventId: string,
+  format: 'pdf' | 'csv'
+): Promise<{blob: Blob; filename: string}> {
+  return fetchGenericDownloadBlob(
+    `/api/ngo/events/${encodeURIComponent(eventId)}/impact-report/export?format=${format}`,
+    token,
+    `impact-report-${eventId}.${format}`
+  );
+}
+
+export async function fetchAdminPlatformAnalyticsApi(
+  token: string | null,
+  filters: {from?: string; to?: string; category?: string; status?: string; eventId?: string} = {}
+): Promise<{success: boolean; analytics: AdminPlatformAnalyticsDto}> {
+  const p = new URLSearchParams();
+  if (filters.from) p.set('from', filters.from);
+  if (filters.to) p.set('to', filters.to);
+  if (filters.category) p.set('category', filters.category);
+  if (filters.status) p.set('status', filters.status);
+  if (filters.eventId) p.set('eventId', filters.eventId);
+  const qs = p.toString();
+  const res = await apiFetch(`/api/admin/analytics${qs ? `?${qs}` : ''}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function fetchAdminFeedbackApi(
+  token: string | null,
+  status?: 'published' | 'flagged' | 'hidden' | ''
+): Promise<{success: boolean; feedback: AdminFeedbackItemDto[]}> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+  const res = await apiFetch(`/api/admin/feedback${qs}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function moderateAdminFeedbackApi(
+  token: string | null,
+  feedbackId: string,
+  payload: {moderationStatus: 'published' | 'flagged' | 'hidden'; moderationNote?: string}
+): Promise<{success: boolean; message: string}> {
+  const res = await apiFetch(
+    `/api/admin/feedback/${encodeURIComponent(feedbackId)}/moderate`,
+    {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify(payload),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function fetchAdminImpactReportsApi(
+  token: string | null,
+  status?: 'reported' | 'verified' | 'rejected' | ''
+): Promise<{success: boolean; reports: AdminImpactReportItemDto[]}> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+  const res = await apiFetch(`/api/admin/impact-reports${qs}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function verifyAdminImpactReportApi(
+  token: string | null,
+  reportId: string,
+  payload: {verificationStatus: 'verified' | 'rejected'; verificationNote?: string}
+): Promise<{success: boolean; message: string}> {
+  const res = await apiFetch(
+    `/api/admin/impact-reports/${encodeURIComponent(reportId)}/verify`,
+    {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify(payload),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function downloadAdminPlatformImpactReportApi(
+  token: string | null,
+  format: 'pdf' | 'csv',
+  filters: {from?: string; to?: string; category?: string; status?: string} = {}
+): Promise<{blob: Blob; filename: string}> {
+  const p = new URLSearchParams({format});
+  if (filters.from) p.set('from', filters.from);
+  if (filters.to) p.set('to', filters.to);
+  if (filters.category) p.set('category', filters.category);
+  if (filters.status) p.set('status', filters.status);
+  return fetchGenericDownloadBlob(
+    `/api/admin/impact-reports/export?${p.toString()}`,
+    token,
+    `volunteerly-platform-impact.${format}`
+  );
+}
+
+
 
 
 

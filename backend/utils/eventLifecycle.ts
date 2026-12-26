@@ -13,19 +13,26 @@ export const ALLOWED_REGISTRATION_TRANSITIONS: Record<
   RegistrationStatus,
   readonly RegistrationStatus[]
 > = {
-  pending: ['approved', 'rejected', 'cancelled'],
+  pending: ['approved', 'waitlisted', 'rejected', 'cancelled'],
+  waitlisted: ['pending', 'approved', 'rejected', 'cancelled'],
   approved: ['cancelled'],
   rejected: [],
-  cancelled: ['pending'],
+  cancelled: ['pending', 'waitlisted'],
 };
 
 export const APPROVED_REGISTRATION_STATUSES = ['approved', 'registered'] as const;
-export const ACTIVE_REGISTRATION_STATUSES = ['pending', 'approved', 'registered'] as const;
+export const ACTIVE_REGISTRATION_STATUSES = [
+  'pending',
+  'waitlisted',
+  'approved',
+  'registered',
+] as const;
 
 export function normalizeRegistrationStatus(status: string): RegistrationStatus {
   if (status === 'registered') return 'approved';
   if (
     status === 'pending' ||
+    status === 'waitlisted' ||
     status === 'approved' ||
     status === 'rejected' ||
     status === 'cancelled'

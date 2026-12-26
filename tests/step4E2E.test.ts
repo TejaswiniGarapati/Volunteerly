@@ -16,12 +16,18 @@ import {Certificate} from '../backend/models/Certificate.ts';
 import {Counter} from '../backend/models/Counter.ts';
 import {CreditTransaction} from '../backend/models/CreditTransaction.ts';
 import {Event} from '../backend/models/Event.ts';
+import {EventInvitation} from '../backend/models/EventInvitation.ts';
+import {EventResponse} from '../backend/models/EventResponse.ts';
+import {EventUpdate} from '../backend/models/EventUpdate.ts';
 import {McaDatasetImport} from '../backend/models/McaDatasetImport.ts';
 import {McaDatasetRecord} from '../backend/models/McaDatasetRecord.ts';
 import {NgoProfile} from '../backend/models/NgoProfile.ts';
 import {Notification} from '../backend/models/Notification.ts';
+import {NotificationLog} from '../backend/models/NotificationLog.ts';
 import {Registration} from '../backend/models/Registration.ts';
+import {StudentPreference} from '../backend/models/StudentPreference.ts';
 import {StudentProfile} from '../backend/models/StudentProfile.ts';
+import {StudentRecommendation} from '../backend/models/StudentRecommendation.ts';
 import {Task} from '../backend/models/Task.ts';
 import {User} from '../backend/models/User.ts';
 import {VerificationLog} from '../backend/models/VerificationLog.ts';
@@ -719,6 +725,50 @@ async function setupFullE2EHarness(t: test.TestContext) {
   });
 
   t.mock.method(Certificate, 'findOne', () => makeSingleChain(null));
+
+  // Stub Phase 2-5 engagement collections so real controllers do not hit 10s Mongoose buffer timeouts
+  const engagementInvitations: MemDoc[] = [];
+  const engagementUpdates: MemDoc[] = [];
+  const engagementNotificationLogs: MemDoc[] = [];
+  const engagementPreferences: MemDoc[] = [];
+  t.mock.method(Notification, 'findOne', () => makeSingleChain(null));
+  t.mock.method(NotificationLog, 'findOne', () => makeSingleChain(null));
+  t.mock.method(NotificationLog, 'find', () => makeQueryChain([]));
+  t.mock.method(NotificationLog, 'countDocuments', async () => 0);
+  t.mock.method(NotificationLog, 'create', async (payload: Record<string, unknown>) => {
+    const obj: MemDoc = {_id: new mongoose.Types.ObjectId(), createdAt: new Date(), updatedAt: new Date(), ...payload};
+    engagementNotificationLogs.push(obj);
+    return obj;
+  });
+  t.mock.method(NotificationLog, 'findOneAndUpdate', () => makeSingleChain(null));
+  t.mock.method(NotificationLog, 'updateMany', async () => ({matchedCount: 0, modifiedCount: 0}));
+  t.mock.method(StudentPreference, 'findOne', (filter: Record<string, unknown> = {}) =>
+    makeSingleChain(engagementPreferences.find((p) => matchesFilter(p, filter)) || null)
+  );
+  t.mock.method(StudentPreference, 'find', () => makeQueryChain([]));
+  t.mock.method(StudentRecommendation, 'find', () => makeQueryChain([]));
+  t.mock.method(StudentRecommendation, 'findOneAndUpdate', () => makeSingleChain(null));
+  t.mock.method(EventInvitation, 'find', (filter: Record<string, unknown> = {}) =>
+    makeQueryChain(engagementInvitations.filter((i) => matchesFilter(i, filter)))
+  );
+  t.mock.method(EventInvitation, 'findOne', (filter: Record<string, unknown> = {}) =>
+    makeSingleChain(engagementInvitations.find((i) => matchesFilter(i, filter)) || null)
+  );
+  t.mock.method(EventInvitation, 'countDocuments', async () => 0);
+  t.mock.method(EventInvitation, 'create', async (payload: Record<string, unknown>) => {
+    const obj: MemDoc = {_id: new mongoose.Types.ObjectId(), createdAt: new Date(), updatedAt: new Date(), ...payload};
+    engagementInvitations.push(obj);
+    return obj;
+  });
+  t.mock.method(EventInvitation, 'updateMany', async () => ({matchedCount: 0, modifiedCount: 0}));
+  t.mock.method(EventResponse, 'find', () => makeQueryChain([]));
+  t.mock.method(EventResponse, 'findOne', () => makeSingleChain(null));
+  t.mock.method(EventUpdate, 'find', () => makeQueryChain(engagementUpdates));
+  t.mock.method(EventUpdate, 'create', async (payload: Record<string, unknown>) => {
+    const obj: MemDoc = {_id: new mongoose.Types.ObjectId(), createdAt: new Date(), updatedAt: new Date(), ...payload};
+    engagementUpdates.push(obj);
+    return obj;
+  });
 
   // Mock Cloudinary upload/preview + Nodemailer transport in-process
   t.mock.method(cloudinary, 'config', () => ({}));

@@ -15,6 +15,7 @@ import {
 import {StudentProfile} from '../models/StudentProfile.ts';
 import {Task, type TaskStatus} from '../models/Task.ts';
 import {reconcileStudentTotalCredits} from '../services/creditService.ts';
+import {offerNextWaitlistedSeat} from '../services/invitationService.ts';
 import {roundCredits} from '../utils/creditCalculator.ts';
 import {
   APPROVED_REGISTRATION_STATUSES,
@@ -266,12 +267,13 @@ export async function listStudentRegistrations(
   if (statusParam) {
     if (statusParam === 'approved') {
       filter.status = {$in: [...APPROVED_REGISTRATION_STATUSES]};
-    } else if (['pending', 'rejected', 'cancelled'].includes(statusParam)) {
+    } else if (['pending', 'waitlisted', 'rejected', 'cancelled'].includes(statusParam)) {
       filter.status = statusParam;
     } else {
       res.status(400).json({
         success: false,
-        error: 'Invalid status filter. Use pending, approved, rejected, or cancelled.',
+        error:
+          'Invalid status filter. Use pending, waitlisted, approved, rejected, or cancelled.',
       });
       return;
     }
@@ -515,6 +517,14 @@ export async function cancelStudentRegistration(
     type: 'event',
     relatedEntityId: String(event._id),
   });
+
+  if (wasApproved) {
+    try {
+      await offerNextWaitlistedSeat({eventId: event._id});
+    } catch {
+      // Do not fail cancellation if waitlist promotion encounters an unavailable model in legacy tests
+    }
+  }
 
   res.status(200).json({
     success: true,

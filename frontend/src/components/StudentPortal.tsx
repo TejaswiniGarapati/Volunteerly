@@ -1,15 +1,25 @@
 import {useCallback, useEffect, useState, type FormEvent} from 'react';
 import {
   Award,
+  BarChart3,
+  Bell,
+  Calendar,
   CalendarCheck,
   CheckCircle2,
   ClipboardList,
   Compass,
   FileCheck2,
+  History,
   LayoutDashboard,
+  Mail,
   MapPin,
   Menu,
+  QrCode,
   Search,
+  Share2,
+  SlidersHorizontal,
+  Sparkles,
+  Star,
   UserCog,
   X,
   XCircle,
@@ -17,15 +27,32 @@ import {
 import {useAuth} from '../context/AuthContext';
 import {StudentCertificatesSection} from './StudentCertificatesSection';
 import {
+  StudentAnalyticsSection,
+  StudentFeedbackModal,
+  StudentPortfolioSection,
+  StudentQrCheckInSection,
+} from './StudentAnalyticsPortfolioPanel';
+import {
+  EngagementHistorySection,
+  InterestManagementSection,
+  NotificationPreferencesSection,
+  RecommendedEventsSection,
+  StudentInvitationsSection,
+} from './StudentEngagementPanels';
+import {
+  acceptStudentWaitlistOfferApi,
   cancelStudentRegistrationApi,
+  downloadStudentEventIcsApi,
   fetchEventDetailApi,
   fetchEventsApi,
   fetchStudentAttendanceApi,
   fetchStudentCreditsApi,
+  fetchStudentEventCalendarLinksApi,
   fetchStudentProfileApi,
   fetchStudentRegistrationsApi,
   fetchStudentTasksApi,
   registerForEventApi,
+  triggerCertificateBlobDownload,
   updateStudentProfileApi,
   updateStudentTaskStatusApi,
   type DiscoveredEventDto,
@@ -41,12 +68,20 @@ import {
 
 type StudentSection =
   | 'overview'
+  | 'analytics'
+  | 'portfolio'
+  | 'qr'
+  | 'recommended'
+  | 'invitations'
   | 'discover'
   | 'registrations'
   | 'tasks'
   | 'attendance'
   | 'credits'
   | 'certificates'
+  | 'history'
+  | 'interests'
+  | 'notifications'
   | 'profile';
 
 const NAV_ITEMS: Array<{
@@ -55,12 +90,20 @@ const NAV_ITEMS: Array<{
   icon: typeof LayoutDashboard;
 }> = [
   {id: 'overview', label: 'Overview', icon: LayoutDashboard},
+  {id: 'analytics', label: 'My Analytics', icon: BarChart3},
+  {id: 'portfolio', label: 'My Portfolio', icon: Share2},
+  {id: 'qr', label: 'QR Check-In', icon: QrCode},
+  {id: 'recommended', label: 'Recommended', icon: Sparkles},
+  {id: 'invitations', label: 'Invitations', icon: Mail},
   {id: 'discover', label: 'Discover Events', icon: Compass},
   {id: 'registrations', label: 'My Registrations', icon: CalendarCheck},
   {id: 'tasks', label: 'My Tasks', icon: ClipboardList},
   {id: 'attendance', label: 'Attendance', icon: CheckCircle2},
   {id: 'credits', label: 'Credits & Ledger', icon: Award},
   {id: 'certificates', label: 'My Certificates', icon: FileCheck2},
+  {id: 'history', label: 'Engagement History', icon: History},
+  {id: 'interests', label: 'Interests', icon: SlidersHorizontal},
+  {id: 'notifications', label: 'Notification Prefs', icon: Bell},
   {id: 'profile', label: 'Edit Profile', icon: UserCog},
 ];
 
@@ -99,6 +142,7 @@ function statusTextTone(status: string): string {
     case 'bonus':
       return 'text-[#166534]';
     case 'pending':
+    case 'waitlisted':
     case 'in_progress':
     case 'ongoing':
     case 'marked':
@@ -120,12 +164,24 @@ function formatLabel(value: string): string {
 
 export function StudentPortal({
   onVerifyCertificate,
+  deepLinkTarget,
 }: {
   onVerifyCertificate?: (code: string) => void;
+  deepLinkTarget?: {
+    tab?: string;
+    eventId?: string;
+    invitationId?: string;
+    seq: number;
+  } | null;
 } = {}) {
   const {token, user, refreshSession} = useAuth();
   const [section, setSection] = useState<StudentSection>('overview');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [highlightInvitationId, setHighlightInvitationId] = useState<string | undefined>(
+    undefined
+  );
+  const [acceptingOfferId, setAcceptingOfferId] = useState<string | null>(null);
+  const [feedbackTarget, setFeedbackTarget] = useState<{eventId: string; title: string} | null>(null);
 
   const [banner, setBanner] = useState<{
     type: 'success' | 'error';
@@ -353,15 +409,7 @@ export function StudentPortal({
     loadCredits,
   ]);
 
-  if (!user || user.role !== 'student') {
-    return (
-      <div className="bg-surface border border-border-subtle rounded-xl p-6 text-sm text-[#991B1B]">
-        Access restricted: Student volunteer account required.
-      </div>
-    );
-  }
-
-  const openEventDetail = async (eventId: string) => {
+  const openEventDetail = useCallback(async (eventId: string) => {
     setDetailLoading(true);
     setMotivationNote('');
     try {
@@ -374,6 +422,67 @@ export function StudentPortal({
       });
     } finally {
       setDetailLoading(false);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    if (!deepLinkTarget || user?.role !== 'student') return;
+    const validTabs: StudentSection[] = [
+      'overview',
+      'recommended',
+      'invitations',
+      'discover',
+      'registrations',
+      'tasks',
+      'attendance',
+      'credits',
+      'certificates',
+      'history',
+      'interests',
+      'notifications',
+      'profile',
+    ];
+    if (deepLinkTarget.tab && validTabs.includes(deepLinkTarget.tab as StudentSection)) {
+      setSection(deepLinkTarget.tab as StudentSection);
+    }
+    if (deepLinkTarget.invitationId) {
+      setHighlightInvitationId(deepLinkTarget.invitationId);
+    } else if (deepLinkTarget.tab !== 'invitations') {
+      setHighlightInvitationId(undefined);
+    }
+    if (
+      deepLinkTarget.eventId &&
+      (!deepLinkTarget.tab ||
+        deepLinkTarget.tab === 'discover' ||
+        deepLinkTarget.tab === 'registrations')
+    ) {
+      void openEventDetail(deepLinkTarget.eventId);
+    }
+  }, [deepLinkTarget?.seq, deepLinkTarget, user?.role, openEventDetail]);
+
+  if (!user || user.role !== 'student') {
+    return (
+      <div className="bg-surface border border-border-subtle rounded-xl p-6 text-sm text-[#991B1B]">
+        Access restricted: Student volunteer account required.
+      </div>
+    );
+  }
+
+  const handleAcceptWaitlistOffer = async (registrationId: string) => {
+    setAcceptingOfferId(registrationId);
+    setBanner(null);
+    try {
+      const res = await acceptStudentWaitlistOfferApi(token, registrationId);
+      setBanner({type: 'success', text: res.message});
+      await Promise.all([loadRegistrations(), loadProfileSummary()]);
+    } catch (err) {
+      setBanner({
+        type: 'error',
+        text:
+          err instanceof Error ? err.message : 'Unable to accept waitlist seat offer.',
+      });
+    } finally {
+      setAcceptingOfferId(null);
     }
   };
 
@@ -1103,6 +1212,7 @@ export function StudentPortal({
                   [
                     {value: '', label: 'All'},
                     {value: 'pending', label: 'Pending'},
+                    {value: 'waitlisted', label: 'Waitlisted'},
                     {value: 'approved', label: 'Approved'},
                     {value: 'rejected', label: 'Rejected'},
                     {value: 'cancelled', label: 'Cancelled'},
@@ -1152,10 +1262,20 @@ export function StudentPortal({
               <div className="bg-surface border border-border-subtle rounded-xl divide-y divide-border-subtle">
                 {registrations.map((reg) => {
                   const canCancel =
-                    (reg.status === 'pending' || reg.status === 'approved') &&
+                    (reg.status === 'pending' ||
+                      reg.status === 'waitlisted' ||
+                      reg.status === 'approved') &&
                     reg.event?.status !== 'completed' &&
                     reg.event?.status !== 'cancelled' &&
                     reg.attendance?.status !== 'present';
+                  const hasActiveOffer =
+                    reg.status === 'waitlisted' &&
+                    Boolean(reg.seatOfferExpiresAt) &&
+                    new Date(reg.seatOfferExpiresAt as string).getTime() >= Date.now();
+                  const offerExpired =
+                    reg.status === 'waitlisted' &&
+                    Boolean(reg.seatOfferExpiresAt) &&
+                    new Date(reg.seatOfferExpiresAt as string).getTime() < Date.now();
 
                   return (
                     <div
@@ -1167,6 +1287,14 @@ export function StudentPortal({
                           <span className={`font-semibold ${statusTextTone(reg.status)}`}>
                             {formatLabel(reg.status)}
                           </span>
+                          {reg.status === 'waitlisted' && reg.waitlistPosition != null && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono tabular-nums text-[#92400E]">
+                                Position #{reg.waitlistPosition}
+                              </span>
+                            </>
+                          )}
                           <span aria-hidden="true">·</span>
                           <span>{reg.event?.ngo?.organizationName || 'NGO'}</span>
                           <span aria-hidden="true">·</span>
@@ -1182,6 +1310,17 @@ export function StudentPortal({
                             ? `${formatDateTime(reg.event.startDate)} · ${reg.event.location} · Event ${formatLabel(reg.event.status)}`
                             : 'Event details unavailable'}
                         </div>
+                        {hasActiveOffer && reg.seatOfferExpiresAt && (
+                          <div className="text-xs text-[#166534] font-medium">
+                            Seat offer available — respond before{' '}
+                            {formatDateTime(reg.seatOfferExpiresAt)}.
+                          </div>
+                        )}
+                        {offerExpired && (
+                          <div className="text-xs text-[#92400E]">
+                            Previous seat offer expired. Wait for the next available opening.
+                          </div>
+                        )}
                         {reg.rejectionReason && (
                           <div className="text-xs text-[#991B1B]">
                             NGO Rejection Reason: {reg.rejectionReason}
@@ -1194,7 +1333,7 @@ export function StudentPortal({
                         )}
                       </div>
 
-                      <div className="flex items-center gap-4 shrink-0">
+                      <div className="flex flex-wrap items-center gap-3 shrink-0">
                         {reg.attendance && (
                           <div className="text-right text-xs font-mono tabular-nums">
                             <div className={statusTextTone(reg.attendance.status)}>
@@ -1213,6 +1352,93 @@ export function StudentPortal({
                             </div>
                           </div>
                         )}
+                        {hasActiveOffer && (
+                          <button
+                            type="button"
+                            disabled={acceptingOfferId === reg._id}
+                            onClick={() => void handleAcceptWaitlistOffer(reg._id)}
+                            className="px-3 py-2 text-xs font-medium text-white bg-sage rounded-lg hover:bg-sage-hover disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            {acceptingOfferId === reg._id
+                              ? 'Accepting...'
+                              : 'Accept Seat Offer'}
+                          </button>
+                        )}
+                        {(reg.status === 'approved' || reg.status === 'cancelled') &&
+                          reg.event?._id && (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const eid = reg.event!._id;
+                                  void downloadStudentEventIcsApi(token, eid)
+                                    .then((res) =>
+                                      triggerCertificateBlobDownload(res.blob, res.filename)
+                                    )
+                                    .catch((err) =>
+                                      setBanner({
+                                        type: 'error',
+                                        text:
+                                          err instanceof Error
+                                            ? err.message
+                                            : 'ICS download failed.',
+                                      })
+                                    );
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-border-subtle bg-canvas hover:bg-surface-muted whitespace-nowrap cursor-pointer"
+                              >
+                                <Calendar className="w-3 h-3" />
+                                .ics
+                              </button>
+                              {reg.event.status !== 'cancelled' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const eid = reg.event!._id;
+                                    void fetchStudentEventCalendarLinksApi(token, eid)
+                                      .then((res) => {
+                                        if (res.googleCalendarUrl) {
+                                          window.open(
+                                            res.googleCalendarUrl,
+                                            '_blank',
+                                            'noopener,noreferrer'
+                                          );
+                                        }
+                                      })
+                                      .catch((err) =>
+                                        setBanner({
+                                          type: 'error',
+                                          text:
+                                            err instanceof Error
+                                              ? err.message
+                                              : 'Calendar link unavailable.',
+                                        })
+                                      );
+                                  }}
+                                  className="px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] text-[#166534] hover:bg-[#DCFCE7] whitespace-nowrap cursor-pointer"
+                                >
+                                  Google Cal
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        {reg.status === 'approved' &&
+                          reg.event?.status === 'completed' &&
+                          reg.event?._id && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFeedbackTarget({
+                                  eventId: reg.event!._id,
+                                  title: reg.event!.title,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-[#FDE68A] bg-[#FEFCE8] text-[#854D0E] hover:bg-[#FEF9C3] whitespace-nowrap cursor-pointer"
+                            >
+                              <Star className="w-3 h-3" />
+                              Feedback
+                            </button>
+                          )}
                         {canCancel && (
                           <button
                             type="button"
@@ -1661,6 +1887,63 @@ export function StudentPortal({
           </div>
         )}
 
+        {/* RECOMMENDED EVENTS */}
+        {section === 'recommended' && (
+          <RecommendedEventsSection
+            token={token}
+            onOpenEventDetail={(eventId) => void openEventDetail(eventId)}
+            onBanner={setBanner}
+            onSessionExpired={() => void refreshSession()}
+          />
+        )}
+
+        {/* EVENT INVITATIONS */}
+        {section === 'invitations' && (
+          <StudentInvitationsSection
+            token={token}
+            highlightInvitationId={highlightInvitationId}
+            onOpenEventDetail={(eventId) => void openEventDetail(eventId)}
+            onBanner={setBanner}
+            onSessionExpired={() => void refreshSession()}
+          />
+        )}
+
+        {/* INTEREST MANAGEMENT */}
+        {section === 'interests' && (
+          <InterestManagementSection
+            token={token}
+            onBanner={setBanner}
+            onSessionExpired={() => void refreshSession()}
+          />
+        )}
+
+        {/* NOTIFICATION PREFERENCES */}
+        {section === 'notifications' && (
+          <NotificationPreferencesSection
+            token={token}
+            onBanner={setBanner}
+            onSessionExpired={() => void refreshSession()}
+          />
+        )}
+
+        {/* ENGAGEMENT HISTORY */}
+        {section === 'history' && (
+          <EngagementHistorySection
+            token={token}
+            onNavigateTab={(tab) => setSection(tab)}
+            onSessionExpired={() => void refreshSession()}
+          />
+        )}
+
+        {/* MY ANALYTICS */}
+        {section === 'analytics' && <StudentAnalyticsSection token={token} />}
+
+        {/* MY PORTFOLIO */}
+        {section === 'portfolio' && <StudentPortfolioSection token={token} />}
+
+        {/* QR ATTENDANCE CHECK-IN */}
+        {section === 'qr' && <StudentQrCheckInSection token={token} />}
+
         {/* MY CERTIFICATES */}
         {section === 'certificates' && (
           <StudentCertificatesSection
@@ -2087,6 +2370,16 @@ export function StudentPortal({
             </div>
           </form>
         </div>
+      )}
+
+      {feedbackTarget && (
+        <StudentFeedbackModal
+          token={token}
+          eventId={feedbackTarget.eventId}
+          eventTitle={feedbackTarget.title}
+          onClose={() => setFeedbackTarget(null)}
+          onSubmitted={(text) => setBanner({type: 'success', text})}
+        />
       )}
     </div>
   );

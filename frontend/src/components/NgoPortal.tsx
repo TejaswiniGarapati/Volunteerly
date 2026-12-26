@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useState, type FormEvent} from 'react';
 import {
   Award,
+  BarChart3,
   Building2,
   CalendarPlus,
   CheckCircle2,
@@ -9,12 +10,20 @@ import {
   FolderKanban,
   LayoutDashboard,
   Menu,
+  QrCode,
+  ShieldCheck,
   Trash2,
   Users,
   X,
 } from 'lucide-react';
 import {useAuth} from '../context/AuthContext';
+import {
+  NgoAnalyticsSection,
+  NgoImpactFeedbackSection,
+  NgoQrAttendanceSection,
+} from './NgoAnalyticsImpactPanel';
 import {NgoCertificateManagement} from './NgoCertificateManagement';
+import {NgoEngagementPanel} from './NgoEngagementPanel';
 import {
   approveNgoRegistrationApi,
   createNgoEventApi,
@@ -48,12 +57,22 @@ import {
   type TaskStatus,
 } from '../services/api';
 
-type NgoTopSection = 'dashboard' | 'events' | 'create' | 'certificates' | 'profile' | 'manage';
+type NgoTopSection =
+  | 'dashboard'
+  | 'analytics'
+  | 'events'
+  | 'create'
+  | 'certificates'
+  | 'profile'
+  | 'manage';
 type EventManageTab =
   | 'overview'
+  | 'engagement'
   | 'applicants'
   | 'tasks'
   | 'attendance'
+  | 'qr'
+  | 'impact'
   | 'credits'
   | 'certificates';
 
@@ -63,6 +82,7 @@ const MAIN_NAV: Array<{
   icon: typeof LayoutDashboard;
 }> = [
   {id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard},
+  {id: 'analytics', label: 'Analytics & Reports', icon: BarChart3},
   {id: 'events', label: 'Manage Events', icon: FolderKanban},
   {id: 'create', label: 'Create Event', icon: CalendarPlus},
   {id: 'certificates', label: 'Certificates', icon: FileCheck2},
@@ -75,9 +95,12 @@ const MANAGE_TABS: Array<{
   icon: typeof Users;
 }> = [
   {id: 'overview', label: 'Details & Edit', icon: FolderKanban},
+  {id: 'engagement', label: 'Engagement & Waitlist', icon: BarChart3},
   {id: 'applicants', label: 'Applicants', icon: Users},
   {id: 'tasks', label: 'Tasks', icon: ClipboardList},
   {id: 'attendance', label: 'Attendance', icon: CheckCircle2},
+  {id: 'qr', label: 'QR Attendance', icon: QrCode},
+  {id: 'impact', label: 'Impact & Feedback', icon: ShieldCheck},
   {id: 'credits', label: 'Credits', icon: Award},
   {id: 'certificates', label: 'Certificates', icon: FileCheck2},
 ];
@@ -1246,6 +1269,11 @@ export function NgoPortal() {
               </div>
             )}
           </div>
+        )}
+
+        {/* TOP-LEVEL ANALYTICS & REPORTS */}
+        {section === 'analytics' && (
+          <NgoAnalyticsSection token={token} events={events} />
         )}
 
         {/* TOP-LEVEL CERTIFICATE MANAGEMENT */}
@@ -2658,6 +2686,30 @@ export function NgoPortal() {
                       </>
                     ) : null}
                   </div>
+                )}
+
+                {/* SUB-TAB: ENGAGEMENT, DECLINE ANALYSIS, SHORTAGE, WAITLIST & UPDATES */}
+                {manageTab === 'engagement' && (
+                  <NgoEngagementPanel
+                    token={token}
+                    event={selectedEvent}
+                    onEventChanged={() => {
+                      void loadSelectedEventDetail(selectedEvent._id);
+                      void loadEvents();
+                    }}
+                    onBanner={setBanner}
+                    onSessionExpired={() => void refreshSession()}
+                  />
+                )}
+
+                {/* SUB-TAB: QR ATTENDANCE */}
+                {manageTab === 'qr' && (
+                  <NgoQrAttendanceSection token={token} eventId={selectedEvent._id} />
+                )}
+
+                {/* SUB-TAB: SOCIAL IMPACT & FEEDBACK */}
+                {manageTab === 'impact' && (
+                  <NgoImpactFeedbackSection token={token} eventId={selectedEvent._id} />
                 )}
 
                 {/* SUB-TAB: EVENT CERTIFICATES */}

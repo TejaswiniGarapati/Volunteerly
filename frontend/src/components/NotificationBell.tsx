@@ -1,5 +1,14 @@
-import {useCallback, useEffect, useRef, useState} from 'react';
-import {Bell, Check, CheckCheck, RefreshCw, X} from 'lucide-react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Bell,
+  Check,
+  CheckCheck,
+  RefreshCw,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import {
   fetchNotificationsApi,
   markAllNotificationsReadApi,
@@ -8,9 +17,15 @@ import {
   type PaginationDto,
 } from '../services/api';
 
+const SEEN_TOASTS_KEY = 'volunteerly_seen_toast_ids_v1';
+const MAX_STORED_TOAST_IDS = 150;
+
+type NotificationFilter = 'all' | 'unread' | 'important' | 'promotional';
+
 interface NotificationBellProps {
   token: string | null;
   onSessionExpired?: () => void;
+  onNavigate?: (deepLink: string, notification: NotificationDto) => void;
 }
 
 function formatNotificationTime(iso?: string): string {
@@ -31,6 +46,14 @@ function formatTypeLabel(type: string): string {
       return 'Verification';
     case 'event':
       return 'Event';
+    case 'event_update':
+      return 'Event Update';
+    case 'invitation':
+      return 'Invitation';
+    case 'waitlist':
+      return 'Waitlist';
+    case 'reminder':
+      return 'Reminder';
     case 'task':
       return 'Task';
     case 'attendance':
@@ -44,13 +67,77 @@ function formatTypeLabel(type: string): string {
   }
 }
 
+export function isImportantNotification(item: NotificationDto): boolean {
+  return (
+    item.priority === 'important' ||
+    item.type === 'event_update' ||
+    item.type === 'waitlist' ||
+    item.type === 'verification'
+  );
+}
+
+export function isPromotionalNotification(item: NotificationDto): boolean {
+  return item.category === 'promotional' || item.type === 'invitation';
+}
+
+function readSeenToastIds(): Set<string> {
+  if (typeof window === 'undefined' || !window.sessionStorage) {
+    return new Set();
+  }
+  try {
+    const raw = window.sessionStorage.getItem(SEEN_TOASTS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function saveSeenToastIds(ids: Set<string>): void {
+  if (typeof window === 'undefined' || !window.sessionStorage) {
+    return;
+  }
+  try {
+    const arr = Array.from(ids).slice(-MAX_STORED_TOAST_IDS);
+    window.sessionStorage.setItem(SEEN_TOASTS_KEY, JSON.stringify(arr));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function resolveNotificationDeepLink(item: NotificationDto): string | null {
+  if (item.deepLink && item.deepLink.startsWith('/')) {
+    return item.deepLink;
+  }
+  if (item.type === 'invitation') {
+    return `/dashboard?tab=invitations${
+      item.relatedEntityId ? `&invitationId=${encodeURIComponent(item.relatedEntityId)}` : ''
+    }`;
+  }
+  if (item.type === 'event_update' || item.type === 'waitlist' || item.type === 'event') {
+    return `/dashboard?tab=registrations${
+      item.eventId ? `&eventId=${encodeURIComponent(item.eventId)}` : ''
+    }`;
+  }
+  if (item.type === 'task') return '/dashboard?tab=tasks';
+  if (item.type === 'attendance') return '/dashboard?tab=attendance';
+  if (item.type === 'credit') return '/dashboard?tab=credits';
+  if (item.type === 'certificate') return '/dashboard?tab=certificates';
+  return null;
+}
+
 export function NotificationBell({
   token,
   onSessionExpired,
+  onNavigate,
 }: NotificationBellProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const seenToastIdsRef = useRef<Set<string>>(readSeenToastIds());
+  const baselineLoadedRef = useRef(false);
+
   const [open, setOpen] = useState(false);
-  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [filter, setFilter] = useState<NotificationFilter>('all');
   const [page, setPage] = useState(1);
 
   const [notifications, setNotifications] = useState<NotificationDto[]>([]);
@@ -62,6 +149,7 @@ export function NotificationBell({
     totalPages: 1,
   });
 
+  const [toasts, setToasts] = useState<NotificationDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [markingId, setMarkingId] = useState<string | null>(null);
@@ -78,6 +166,10 @@ export function NotificationBell({
     [onSessionExpired]
   );
 
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((item) => item._id !== id));
+  }, []);
+
   const loadNotifications = useCallback(
     async (opts?: {silent?: boolean}) => {
       if (!opts?.silent) {
@@ -88,11 +180,39 @@ export function NotificationBell({
         const res = await fetchNotificationsApi(token, {
           page,
           limit: 10,
-          unreadOnly,
+          unreadOnly: filter === 'unread',
         });
         setNotifications(res.notifications);
         setUnreadCount(res.unreadCount);
         setPagination(res.pagination);
+
+        // Non-repeating toast pop-ups: seed existing IDs on initial load,
+        // and only toast truly new unread arrivals on subsequent polls.
+        if (!baselineLoadedRef.current) {
+          for (const item of res.notifications) {
+            seenToastIdsRef.current.add(item._id);
+          }
+          saveSeenToastIds(seenToastIdsRef.current);
+          baselineLoadedRef.current = true;
+        } else if (opts?.silent) {
+          const fresh = res.notifications.filter(
+            (item) => !item.isRead && !seenToastIdsRef.current.has(item._id)
+          );
+          if (fresh.length > 0) {
+            for (const item of fresh) {
+              seenToastIdsRef.current.add(item._id);
+            }
+            saveSeenToastIds(seenToastIdsRef.current);
+            setToasts((prev) => {
+              const existingIds = new Set(prev.map((t) => t._id));
+              const next = [
+                ...fresh.filter((item) => !existingIds.has(item._id)),
+                ...prev,
+              ].slice(0, 3);
+              return next;
+            });
+          }
+        }
       } catch (err) {
         setError(handleApiError(err, 'Unable to load notifications.'));
       } finally {
@@ -101,7 +221,7 @@ export function NotificationBell({
         }
       }
     },
-    [token, page, unreadOnly, handleApiError]
+    [token, page, filter, handleApiError]
   );
 
   useEffect(() => {
@@ -114,6 +234,14 @@ export function NotificationBell({
     }, 45_000);
     return () => clearInterval(timer);
   }, [loadNotifications]);
+
+  useEffect(() => {
+    if (toasts.length === 0) return;
+    const timer = setTimeout(() => {
+      setToasts((prev) => prev.slice(0, Math.max(0, prev.length - 1)));
+    }, 7000);
+    return () => clearTimeout(timer);
+  }, [toasts]);
 
   useEffect(() => {
     if (!open) return;
@@ -141,6 +269,16 @@ export function NotificationBell({
     };
   }, [open]);
 
+  const visibleNotifications = useMemo(() => {
+    if (filter === 'important') {
+      return notifications.filter((item) => isImportantNotification(item));
+    }
+    if (filter === 'promotional') {
+      return notifications.filter((item) => isPromotionalNotification(item));
+    }
+    return notifications;
+  }, [notifications, filter]);
+
   const handleMarkRead = async (notification: NotificationDto) => {
     if (notification.isRead) return;
     setMarkingId(notification._id);
@@ -149,13 +287,13 @@ export function NotificationBell({
       const res = await markNotificationReadApi(token, notification._id);
       setUnreadCount(res.unreadCount);
       setNotifications((prev) =>
-        unreadOnly
+        filter === 'unread'
           ? prev.filter((item) => item._id !== notification._id)
           : prev.map((item) =>
               item._id === notification._id ? {...item, isRead: true} : item
             )
       );
-      if (unreadOnly) {
+      if (filter === 'unread') {
         await loadNotifications({silent: true});
       }
     } catch (err) {
@@ -173,9 +311,9 @@ export function NotificationBell({
       const res = await markAllNotificationsReadApi(token);
       setUnreadCount(res.unreadCount);
       setNotifications((prev) =>
-        unreadOnly ? [] : prev.map((item) => ({...item, isRead: true}))
+        filter === 'unread' ? [] : prev.map((item) => ({...item, isRead: true}))
       );
-      if (unreadOnly) {
+      if (filter === 'unread') {
         setPage(1);
         await loadNotifications({silent: true});
       }
@@ -183,6 +321,18 @@ export function NotificationBell({
       setError(handleApiError(err, 'Failed to mark all notifications as read.'));
     } finally {
       setMarkingAll(false);
+    }
+  };
+
+  const handleDeepLinkOpen = async (item: NotificationDto) => {
+    const deepLink = resolveNotificationDeepLink(item);
+    if (!item.isRead) {
+      void handleMarkRead(item);
+    }
+    dismissToast(item._id);
+    setOpen(false);
+    if (deepLink && onNavigate) {
+      onNavigate(deepLink, item);
     }
   };
 
@@ -218,11 +368,75 @@ export function NotificationBell({
         )}
       </button>
 
+      {/* Non-repeating Pop-up Toasts */}
+      {toasts.length > 0 && (
+        <div
+          aria-live="polite"
+          aria-label="New notification alerts"
+          className="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 w-[min(360px,calc(100vw-2rem))]"
+        >
+          {toasts.map((toast) => {
+            const important = isImportantNotification(toast);
+            const deepLink = resolveNotificationDeepLink(toast);
+            return (
+              <div
+                key={toast._id}
+                role="status"
+                className={`rounded-xl border shadow-lg p-3.5 bg-surface ${
+                  important
+                    ? 'border-[#FCD34D] border-l-4 border-l-[#B45309]'
+                    : 'border-border-subtle border-l-4 border-l-sage'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wide font-semibold">
+                      {important ? (
+                        <AlertTriangle className="w-3 h-3 text-[#B45309] shrink-0" />
+                      ) : (
+                        <Sparkles className="w-3 h-3 text-sage shrink-0" />
+                      )}
+                      <span className={important ? 'text-[#92400E]' : 'text-sage'}>
+                        {important ? 'Important Update' : formatTypeLabel(toast.type)}
+                      </span>
+                    </div>
+                    <div className="text-xs font-semibold text-ink-primary mt-1">
+                      {toast.title}
+                    </div>
+                    <p className="text-xs text-ink-secondary mt-0.5 line-clamp-2">
+                      {toast.message}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => dismissToast(toast._id)}
+                    aria-label="Dismiss notification alert"
+                    className="p-1 text-ink-secondary hover:text-ink-primary rounded cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                {deepLink && onNavigate && (
+                  <button
+                    type="button"
+                    onClick={() => void handleDeepLinkOpen(toast)}
+                    className="mt-2 text-[11px] font-medium text-sage hover:underline inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>Open update</span>
+                    <ArrowUpRight className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {open && (
         <div
           role="dialog"
           aria-label="Notifications feed"
-          className="fixed sm:absolute left-4 right-4 sm:left-auto sm:right-0 top-16 sm:top-full sm:mt-2 sm:w-[400px] max-h-[80vh] flex flex-col bg-surface border border-border-subtle rounded-xl shadow-lg z-50 overflow-hidden"
+          className="fixed sm:absolute left-4 right-4 sm:left-auto sm:right-0 top-16 sm:top-full sm:mt-2 sm:w-[420px] max-h-[82vh] flex flex-col bg-surface border border-border-subtle rounded-xl shadow-lg z-50 overflow-hidden"
         >
           {/* Header */}
           <div className="px-4 py-3 border-b border-border-subtle bg-surface-muted/60 flex items-center justify-between gap-2">
@@ -270,35 +484,31 @@ export function NotificationBell({
           </div>
 
           {/* Filter Bar */}
-          <div className="px-4 py-2 border-b border-border-subtle flex items-center gap-1 bg-canvas/60">
-            <button
-              type="button"
-              onClick={() => {
-                setUnreadOnly(false);
-                setPage(1);
-              }}
-              className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
-                !unreadOnly
-                  ? 'bg-surface text-ink-primary border border-border-subtle shadow-sm'
-                  : 'text-ink-secondary hover:text-ink-primary'
-              }`}
-            >
-              All
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setUnreadOnly(true);
-                setPage(1);
-              }}
-              className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
-                unreadOnly
-                  ? 'bg-surface text-ink-primary border border-border-subtle shadow-sm'
-                  : 'text-ink-secondary hover:text-ink-primary'
-              }`}
-            >
-              Unread ({unreadCount})
-            </button>
+          <div className="px-4 py-2 border-b border-border-subtle flex items-center gap-1 bg-canvas/60 overflow-x-auto">
+            {(
+              [
+                {id: 'all', label: 'All'},
+                {id: 'unread', label: `Unread (${unreadCount})`},
+                {id: 'important', label: 'Important'},
+                {id: 'promotional', label: 'Invites & Promo'},
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setFilter(tab.id);
+                  setPage(1);
+                }}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
+                  filter === tab.id
+                    ? 'bg-surface text-ink-primary border border-border-subtle shadow-sm'
+                    : 'text-ink-secondary hover:text-ink-primary'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
 
           {/* Content */}
@@ -325,39 +535,59 @@ export function NotificationBell({
                   />
                 ))}
               </div>
-            ) : notifications.length === 0 ? (
+            ) : visibleNotifications.length === 0 ? (
               <div className="p-8 text-center space-y-1.5">
                 <Bell className="w-7 h-7 text-ink-secondary mx-auto opacity-60" />
                 <div className="text-sm font-medium text-ink-primary">
-                  {unreadOnly ? 'No unread notifications' : 'No notifications yet'}
+                  {filter === 'unread'
+                    ? 'No unread notifications'
+                    : filter === 'important'
+                      ? 'No important updates on this page'
+                      : filter === 'promotional'
+                        ? 'No invitation or promotional updates on this page'
+                        : 'No notifications yet'}
                 </div>
                 <p className="text-xs text-ink-secondary">
-                  {unreadOnly
-                    ? 'You have read all recent platform updates.'
-                    : 'Verification decisions, event updates, attendance logs, credits, and certificates will appear here.'}
+                  Event invitations, schedule changes, waitlist offers, attendance, credits, and certificates appear here.
                 </p>
               </div>
             ) : (
-              notifications.map((item) => {
+              visibleNotifications.map((item) => {
                 const isUnread = !item.isRead;
+                const important = isImportantNotification(item);
+                const promo = isPromotionalNotification(item);
+                const deepLink = resolveNotificationDeepLink(item);
                 return (
                   <div
                     key={item._id}
                     className={`p-3.5 transition-colors ${
                       isUnread
-                        ? 'bg-[#F0FDF4]/60 border-l-2 border-l-sage'
+                        ? important
+                          ? 'bg-[#FFFBEB]/70 border-l-2 border-l-[#B45309]'
+                          : 'bg-[#F0FDF4]/60 border-l-2 border-l-sage'
                         : 'bg-surface'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex items-center flex-wrap gap-1.5 min-w-0">
                         {isUnread && (
                           <span
                             aria-label="Unread"
-                            className="w-2 h-2 rounded-full bg-sage shrink-0"
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              important ? 'bg-[#B45309]' : 'bg-sage'
+                            }`}
                           />
                         )}
-                        <span className="text-[10px] font-mono uppercase tracking-wide text-sage font-semibold">
+                        <span
+                          className={`text-[10px] font-mono uppercase tracking-wide font-semibold ${
+                            important
+                              ? 'text-[#92400E]'
+                              : promo
+                                ? 'text-ink-secondary'
+                                : 'text-sage'
+                          }`}
+                        >
+                          {important ? 'Important · ' : promo ? 'Promotional · ' : ''}
                           {formatTypeLabel(item.type)}
                         </span>
                         <span className="text-[10px] font-mono text-ink-secondary">
@@ -392,6 +622,22 @@ export function NotificationBell({
                     <p className="text-xs text-ink-secondary mt-0.5 leading-relaxed">
                       {item.message}
                     </p>
+
+                    <div className="mt-2 flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-mono text-ink-secondary">
+                        {item.emailSent ? 'Email confirmed' : 'In-app update'}
+                      </span>
+                      {deepLink && onNavigate && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDeepLinkOpen(item)}
+                          className="text-[11px] font-medium text-sage hover:underline inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <span>View details</span>
+                          <ArrowUpRight className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })

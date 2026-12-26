@@ -1,4 +1,10 @@
 import mongoose, {Schema, type Document, type Model} from 'mongoose';
+import {
+  TIMING_SLOTS,
+  validateMatchingConfig,
+  type MatchingConfig,
+  type TimingSlot,
+} from '../utils/engagementConstants.ts';
 
 export type CreditAwardMode = 'per_event' | 'per_hour';
 export type EventStatus =
@@ -7,6 +13,12 @@ export type EventStatus =
   | 'ongoing'
   | 'completed'
   | 'cancelled';
+
+export interface IEventEligibilityCriteria {
+  departments: string[];
+  yearsOfStudy: string[];
+  institutions: string[];
+}
 
 export interface IEvent extends Document {
   ngoUserId: mongoose.Types.ObjectId;
@@ -19,11 +31,18 @@ export interface IEvent extends Document {
   endDate: Date;
   registrationDeadline: Date;
   maxVolunteers: number;
+  minVolunteers?: number | null;
   registeredCount: number; // Tracks approved volunteer registrations only
   creditAwardMode: CreditAwardMode;
   creditsOffered: number;
   maxCreditsPerEvent: number;
   requiredSkills: string[];
+  requiredQualifications: string[];
+  timingSlot: TimingSlot;
+  eligibilityCriteria: IEventEligibilityCriteria;
+  waitlistEnabled: boolean;
+  matchingConfig?: Partial<MatchingConfig> | null;
+  isRecruitingShortage: boolean;
   status: EventStatus;
   publishedAt?: Date | null;
   completedAt?: Date | null;
@@ -32,6 +51,28 @@ export interface IEvent extends Document {
   createdAt: Date;
   updatedAt: Date;
 }
+
+const eligibilityCriteriaSchema = new Schema<IEventEligibilityCriteria>(
+  {
+    departments: {type: [String], default: []},
+    yearsOfStudy: {type: [String], default: []},
+    institutions: {type: [String], default: []},
+  },
+  {_id: false}
+);
+
+const matchingConfigSchema = new Schema<Partial<MatchingConfig>>(
+  {
+    categoryWeight: {type: Number, min: 0, max: 100},
+    skillsWeight: {type: Number, min: 0, max: 100},
+    locationWeight: {type: Number, min: 0, max: 100},
+    modeWeight: {type: Number, min: 0, max: 100},
+    scheduleWeight: {type: Number, min: 0, max: 100},
+    historyBonusMax: {type: Number, min: 0, max: 100},
+    minMatchScore: {type: Number, min: 0, max: 100},
+  },
+  {_id: false}
+);
 
 const eventSchema = new Schema<IEvent>(
   {
@@ -89,6 +130,12 @@ const eventSchema = new Schema<IEvent>(
       min: 1,
       max: 5000,
     },
+    minVolunteers: {
+      type: Number,
+      default: null,
+      min: 1,
+      max: 5000,
+    },
     registeredCount: {
       type: Number,
       default: 0,
@@ -115,6 +162,32 @@ const eventSchema = new Schema<IEvent>(
     requiredSkills: {
       type: [String],
       default: [],
+    },
+    requiredQualifications: {
+      type: [String],
+      default: [],
+    },
+    timingSlot: {
+      type: String,
+      enum: TIMING_SLOTS,
+      default: 'flexible',
+    },
+    eligibilityCriteria: {
+      type: eligibilityCriteriaSchema,
+      default: () => ({departments: [], yearsOfStudy: [], institutions: []}),
+    },
+    waitlistEnabled: {
+      type: Boolean,
+      default: true,
+    },
+    matchingConfig: {
+      type: matchingConfigSchema,
+      default: null,
+    },
+    isRecruitingShortage: {
+      type: Boolean,
+      default: false,
+      index: true,
     },
     status: {
       type: String,
@@ -161,6 +234,16 @@ eventSchema.pre('validate', function () {
     );
   }
   if (
+    typeof this.minVolunteers === 'number' &&
+    typeof this.maxVolunteers === 'number' &&
+    this.minVolunteers > this.maxVolunteers
+  ) {
+    this.invalidate(
+      'minVolunteers',
+      'minVolunteers cannot exceed maxVolunteers.'
+    );
+  }
+  if (
     typeof this.registeredCount === 'number' &&
     typeof this.maxVolunteers === 'number' &&
     this.registeredCount > this.maxVolunteers
@@ -180,6 +263,12 @@ eventSchema.pre('validate', function () {
       'maxCreditsPerEvent cannot be less than creditsOffered.'
     );
   }
+  if (this.matchingConfig) {
+    const configCheck = validateMatchingConfig(this.matchingConfig);
+    if (!configCheck.valid) {
+      this.invalidate('matchingConfig', configCheck.error || 'Invalid matchingConfig.');
+    }
+  }
   if (this.status === 'published' && !this.publishedAt) {
     this.publishedAt = new Date();
   }
@@ -189,6 +278,7 @@ eventSchema.index({status: 1, startDate: 1});
 eventSchema.index({ngoUserId: 1, status: 1, startDate: -1});
 eventSchema.index({status: 1, category: 1, startDate: 1});
 eventSchema.index({status: 1, isRemote: 1, startDate: 1});
+eventSchema.index({status: 1, isRecruitingShortage: 1, registrationDeadline: 1});
 
 export const Event: Model<IEvent> =
   mongoose.models.Event || mongoose.model<IEvent>('Event', eventSchema);

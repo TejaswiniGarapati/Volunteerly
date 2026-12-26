@@ -29,11 +29,34 @@ import {
   verifyNgoAttendance,
 } from '../controllers/eventController.ts';
 import {
+  adjustNgoEventCapacity,
+  extendNgoEventDeadline,
+  getNgoEventShortage,
+  listNgoEventInvitations,
+  listNgoEventUpdates,
+  listNgoEventWaitlist,
+  promoteNgoEventWaitlist,
+  sendNgoTargetedInvitations,
+} from '../controllers/engagementController.ts';
+import {
   getNgoProfile,
   updateNgoProfile,
 } from '../controllers/ngoProfileController.ts';
+import {
+  confirmNgoQrCheckIn,
+  createNgoQrSession,
+  downloadNgoImpactReport,
+  exportNgoAnalyticsReport,
+  getNgoAnalytics,
+  getNgoEventFeedback,
+  getNgoImpactReport,
+  listNgoQrSessions,
+  revokeNgoQrSession,
+  upsertNgoImpactReport,
+} from '../controllers/expansionController.ts';
 import {asyncHandler} from '../middleware/asyncHandler.ts';
 import {requireAuth, requireRole} from '../middleware/auth.ts';
+import {shortageInviteLimiter} from '../middleware/rateLimit.ts';
 
 const ngoRouter = Router();
 
@@ -50,6 +73,22 @@ ngoRouter.patch('/events/:eventId/publish', asyncHandler(publishNgoEvent));
 ngoRouter.patch('/events/:eventId/start', asyncHandler(startNgoEvent));
 ngoRouter.patch('/events/:eventId/complete', asyncHandler(completeNgoEvent));
 ngoRouter.patch('/events/:eventId/cancel', asyncHandler(cancelNgoEvent));
+ngoRouter.patch('/events/:eventId/deadline', asyncHandler(extendNgoEventDeadline));
+ngoRouter.patch('/events/:eventId/capacity', asyncHandler(adjustNgoEventCapacity));
+
+ngoRouter.get('/events/:eventId/invitations', asyncHandler(listNgoEventInvitations));
+ngoRouter.post(
+  '/events/:eventId/invitations/send-targeted',
+  shortageInviteLimiter,
+  asyncHandler(sendNgoTargetedInvitations)
+);
+ngoRouter.get('/events/:eventId/shortage', asyncHandler(getNgoEventShortage));
+ngoRouter.get('/events/:eventId/waitlist', asyncHandler(listNgoEventWaitlist));
+ngoRouter.post(
+  '/events/:eventId/waitlist/promote',
+  asyncHandler(promoteNgoEventWaitlist)
+);
+ngoRouter.get('/events/:eventId/updates', asyncHandler(listNgoEventUpdates));
 
 ngoRouter.get(
   '/events/:eventId/registrations',
@@ -101,6 +140,20 @@ ngoRouter.patch(
 ngoRouter.get(
   '/certificates/:certificateId/pdf',
   asyncHandler(downloadNgoCertificatePdf)
+);
+
+ngoRouter.get('/analytics', asyncHandler(getNgoAnalytics));
+ngoRouter.get('/analytics/export', asyncHandler(exportNgoAnalyticsReport));
+ngoRouter.post('/events/:eventId/qr-sessions', asyncHandler(createNgoQrSession));
+ngoRouter.get('/events/:eventId/qr-sessions', asyncHandler(listNgoQrSessions));
+ngoRouter.post('/qr-sessions/:sessionId/revoke', asyncHandler(revokeNgoQrSession));
+ngoRouter.post('/qr-check-ins/:qrCheckInId/confirm', asyncHandler(confirmNgoQrCheckIn));
+ngoRouter.get('/events/:eventId/feedback', asyncHandler(getNgoEventFeedback));
+ngoRouter.get('/events/:eventId/impact-report', asyncHandler(getNgoImpactReport));
+ngoRouter.put('/events/:eventId/impact-report', asyncHandler(upsertNgoImpactReport));
+ngoRouter.get(
+  '/events/:eventId/impact-report/export',
+  asyncHandler(downloadNgoImpactReport)
 );
 
 export default ngoRouter;

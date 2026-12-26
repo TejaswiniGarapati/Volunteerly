@@ -1,0 +1,209 @@
+import mongoose, {Schema, type Document, type Model} from 'mongoose';
+import {
+  DAYS_OF_WEEK,
+  DEFAULT_QUIET_HOURS,
+  NOTIFICATION_FREQUENCIES,
+  TIMING_SLOTS,
+  VOLUNTEERING_CATEGORIES,
+  VOLUNTEERING_MODES,
+  clampCategoryAffinity,
+  validateQuietHoursConfig,
+  type DayOfWeek,
+  type NotificationFrequency,
+  type QuietHoursConfig,
+  type TimingSlot,
+  type VolunteeringCategory,
+  type VolunteeringMode,
+} from '../utils/engagementConstants.ts';
+
+export interface INotificationPreferences {
+  frequency: NotificationFrequency;
+  pausePromotional: boolean;
+  emailEnabled: boolean;
+  quietHours: QuietHoursConfig;
+}
+
+export interface IStudentPreference extends Document {
+  studentUserId: mongoose.Types.ObjectId;
+  preferredCategories: VolunteeringCategory[];
+  skills: string[];
+  qualifications: string[];
+  preferredLocations: string[];
+  preferredDays: DayOfWeek[];
+  preferredTimings: TimingSlot[];
+  volunteeringMode: VolunteeringMode;
+  allowMaybeReminders: boolean;
+  notificationPreferences: INotificationPreferences;
+  categoryAffinities: Map<string, number>;
+  lastDigestSentAt?: Date | null;
+  resetAt?: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const quietHoursSchema = new Schema<QuietHoursConfig>(
+  {
+    enabled: {type: Boolean, default: DEFAULT_QUIET_HOURS.enabled},
+    startHour: {
+      type: Number,
+      default: DEFAULT_QUIET_HOURS.startHour,
+      min: 0,
+      max: 23,
+    },
+    endHour: {
+      type: Number,
+      default: DEFAULT_QUIET_HOURS.endHour,
+      min: 0,
+      max: 23,
+    },
+    timezone: {
+      type: String,
+      default: DEFAULT_QUIET_HOURS.timezone,
+      trim: true,
+      maxlength: 64,
+    },
+  },
+  {_id: false}
+);
+
+const notificationPreferencesSchema = new Schema<INotificationPreferences>(
+  {
+    frequency: {
+      type: String,
+      enum: NOTIFICATION_FREQUENCIES,
+      default: 'immediate',
+    },
+    pausePromotional: {
+      type: Boolean,
+      default: false,
+    },
+    emailEnabled: {
+      type: Boolean,
+      default: true,
+    },
+    quietHours: {
+      type: quietHoursSchema,
+      default: () => ({...DEFAULT_QUIET_HOURS}),
+    },
+  },
+  {_id: false}
+);
+
+const studentPreferenceSchema = new Schema<IStudentPreference>(
+  {
+    studentUserId: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+      unique: true,
+    },
+    preferredCategories: {
+      type: [String],
+      enum: VOLUNTEERING_CATEGORIES,
+      default: [],
+      validate: {
+        validator: (items: string[]) => Array.isArray(items) && items.length <= 10,
+        message: 'Cannot select more than 10 volunteering categories.',
+      },
+    },
+    skills: {
+      type: [String],
+      default: [],
+      validate: {
+        validator: (items: string[]) => Array.isArray(items) && items.length <= 30,
+        message: 'Skills list cannot exceed 30 items.',
+      },
+    },
+    qualifications: {
+      type: [String],
+      default: [],
+      validate: {
+        validator: (items: string[]) => Array.isArray(items) && items.length <= 20,
+        message: 'Qualifications list cannot exceed 20 items.',
+      },
+    },
+    preferredLocations: {
+      type: [String],
+      default: [],
+      validate: {
+        validator: (items: string[]) => Array.isArray(items) && items.length <= 15,
+        message: 'Preferred locations list cannot exceed 15 items.',
+      },
+    },
+    preferredDays: {
+      type: [String],
+      enum: DAYS_OF_WEEK,
+      default: [],
+    },
+    preferredTimings: {
+      type: [String],
+      enum: TIMING_SLOTS,
+      default: [],
+    },
+    volunteeringMode: {
+      type: String,
+      enum: VOLUNTEERING_MODES,
+      default: 'both',
+      index: true,
+    },
+    allowMaybeReminders: {
+      type: Boolean,
+      default: true,
+    },
+    notificationPreferences: {
+      type: notificationPreferencesSchema,
+      default: () => ({
+        frequency: 'immediate',
+        pausePromotional: false,
+        emailEnabled: true,
+        quietHours: {...DEFAULT_QUIET_HOURS},
+      }),
+    },
+    // Soft, bounded learned affinities kept strictly separate from explicit preferredCategories
+    categoryAffinities: {
+      type: Map,
+      of: Number,
+      default: () => new Map<string, number>(),
+    },
+    lastDigestSentAt: {
+      type: Date,
+      default: null,
+    },
+    resetAt: {
+      type: Date,
+      default: null,
+    },
+  },
+  {
+    timestamps: true,
+  }
+);
+
+studentPreferenceSchema.pre('validate', function () {
+  if (this.notificationPreferences?.quietHours) {
+    const check = validateQuietHoursConfig(this.notificationPreferences.quietHours);
+    if (!check.valid) {
+      this.invalidate(
+        'notificationPreferences.quietHours',
+        check.error || 'Invalid quiet hours configuration.'
+      );
+    }
+  }
+
+  if (this.categoryAffinities && typeof this.categoryAffinities.entries === 'function') {
+    for (const [key, value] of this.categoryAffinities.entries()) {
+      const clamped = clampCategoryAffinity(Number(value));
+      if (clamped !== value) {
+        this.categoryAffinities.set(key, clamped);
+      }
+    }
+  }
+});
+
+studentPreferenceSchema.index({preferredCategories: 1});
+studentPreferenceSchema.index({preferredLocations: 1});
+studentPreferenceSchema.index({'notificationPreferences.frequency': 1});
+
+export const StudentPreference: Model<IStudentPreference> =
+  mongoose.models.StudentPreference ||
+  mongoose.model<IStudentPreference>('StudentPreference', studentPreferenceSchema);

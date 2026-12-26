@@ -1,0 +1,318 @@
+import React, {useCallback, useEffect, useState} from 'react';
+import {Download, RefreshCw, ShieldAlert, ShieldCheck} from 'lucide-react';
+import {
+  downloadAdminPlatformImpactReportApi,
+  fetchAdminFeedbackApi,
+  fetchAdminImpactReportsApi,
+  fetchAdminPlatformAnalyticsApi,
+  moderateAdminFeedbackApi,
+  triggerCertificateBlobDownload,
+  verifyAdminImpactReportApi,
+  type AdminFeedbackItemDto,
+  type AdminImpactReportItemDto,
+  type AdminPlatformAnalyticsDto,
+} from '../services/api';
+import {HorizontalBarChart, KpiCard, MiniColumnTrendChart} from './AnalyticsCharts';
+
+export function AdminAnalyticsModerationPanel({token}: {token: string | null}) {
+  const [analytics, setAnalytics] = useState<AdminPlatformAnalyticsDto | null>(null);
+  const [impactReports, setImpactReports] = useState<AdminImpactReportItemDto[]>([]);
+  const [feedbackList, setFeedbackList] = useState<AdminFeedbackItemDto[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
+
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [category, setCategory] = useState('');
+  const [status, setStatus] = useState('');
+  const [eventId, setEventId] = useState('');
+  const [impactFilter, setImpactFilter] = useState<'reported' | 'verified' | 'rejected' | ''>('');
+  const [feedbackFilter, setFeedbackFilter] = useState<'published' | 'flagged' | 'hidden' | ''>('');
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [aRes, rRes, fRes] = await Promise.all([
+        fetchAdminPlatformAnalyticsApi(token, {
+          from: from || undefined,
+          to: to || undefined,
+          category: category || undefined,
+          status: status || undefined,
+          eventId: eventId || undefined,
+        }),
+        fetchAdminImpactReportsApi(token, impactFilter),
+        fetchAdminFeedbackApi(token, feedbackFilter),
+      ]);
+      setAnalytics(aRes.analytics);
+      setImpactReports(rRes.reports);
+      setFeedbackList(fRes.feedback);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load platform analytics.');
+    } finally {
+      setLoading(false);
+    }
+  }, [token, from, to, category, status, eventId, impactFilter, feedbackFilter]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function handleExport(format: 'csv' | 'pdf') {
+    setError(null);
+    try {
+      const res = await downloadAdminPlatformImpactReportApi(token, format, {
+        from: from || undefined,
+        to: to || undefined,
+        category: category || undefined,
+        status: status || undefined,
+      });
+      triggerCertificateBlobDownload(res.blob, res.filename);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Platform report download failed.');
+    }
+  }
+
+  async function handleVerifyImpact(reportId: string, nextStatus: 'verified' | 'rejected') {
+    setError(null);
+    setActionMsg(null);
+    try {
+      const res = await verifyAdminImpactReportApi(token, reportId, {
+        verificationStatus: nextStatus,
+      });
+      setActionMsg(res.message);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Impact verification update failed.');
+    }
+  }
+
+  async function handleModerate(
+    feedbackId: string,
+    moderationStatus: 'published' | 'flagged' | 'hidden'
+  ) {
+    setError(null);
+    setActionMsg(null);
+    try {
+      const res = await moderateAdminFeedbackApi(token, feedbackId, {moderationStatus});
+      setActionMsg(res.message);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Feedback moderation failed.');
+    }
+  }
+
+  const categoryOptions = analytics ? Object.keys(analytics.events.byCategory) : [];
+
+  return (
+    <section className="space-y-6 pt-4 border-t border-border-subtle">
+      <div className="bg-surface border border-border-subtle rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold text-ink-primary">
+              Platform Analytics, Impact Verification & Feedback Moderation
+            </h2>
+            <p className="text-xs text-ink-secondary mt-0.5">
+              Comprehensive view across verified users, NGOs, events, attendance, hours, certificates, credits, reported vs verified impact, and volunteer feedback moderation.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={() => void handleExport('csv')} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-lg border border-border-subtle bg-canvas cursor-pointer">
+              <Download className="w-3.5 h-3.5" /> CSV
+            </button>
+            <button type="button" onClick={() => void handleExport('pdf')} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] text-[#166534] cursor-pointer">
+              <Download className="w-3.5 h-3.5" /> PDF
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-end gap-2.5">
+          <div>
+            <label className="block text-[10px] uppercase text-ink-secondary mb-1">From</label>
+            <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="rounded-lg border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs" />
+          </div>
+          <div>
+            <label className="block text-[10px] uppercase text-ink-secondary mb-1">To</label>
+            <input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="rounded-lg border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs" />
+          </div>
+          <div>
+            <label className="block text-[10px] uppercase text-ink-secondary mb-1">Category</label>
+            <select value={category} onChange={(e) => setCategory(e.target.value)} className="rounded-lg border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs">
+              <option value="">All</option>
+              {categoryOptions.map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="block text-[10px] uppercase text-ink-secondary mb-1">Event Status</label>
+            <select value={status} onChange={(e) => setStatus(e.target.value)} className="rounded-lg border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs">
+              <option value="">All</option>
+              {['draft', 'published', 'ongoing', 'completed', 'cancelled'].map((s) => (
+                <option key={s} value={s}>{s}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-[10px] uppercase text-ink-secondary mb-1">Event</label>
+            <select value={eventId} onChange={(e) => setEventId(e.target.value)} className="rounded-lg border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs max-w-[180px]">
+              <option value="">All Events</option>
+              {(analytics?.events.options || []).map((o) => <option key={o.id} value={o.id}>{o.title}</option>)}
+            </select>
+          </div>
+          <button type="button" onClick={() => void load()} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-lg border border-border-subtle bg-surface-muted cursor-pointer">
+            <RefreshCw className="w-3.5 h-3.5" /> Refresh
+          </button>
+        </div>
+      </div>
+
+      {error && <div role="alert" className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-xs text-[#991B1B]">{error}</div>}
+      {actionMsg && <div role="status" className="rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] p-3 text-xs text-[#166534]">{actionMsg}</div>}
+
+      {loading && !analytics ? (
+        <div className="bg-surface border border-border-subtle rounded-xl p-8 text-center text-sm text-ink-secondary">
+          Loading platform analytics...
+        </div>
+      ) : analytics ? (
+        <>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+            <KpiCard label="Total Students" value={analytics.users.totalStudents} hint={`${analytics.users.activeUsers} active accounts`} />
+            <KpiCard label="NGO Verification" value={analytics.users.ngoApproved} hint={`${analytics.users.ngoPending} pending · ${analytics.users.ngoRejected} rejected`} tone="sage" />
+            <KpiCard label="Verified Hours" value={`${analytics.attendance.verifiedHours}h`} hint={`${analytics.attendance.verifiedAttendance} attended · ${analytics.attendance.noShows} no-shows`} tone="slate" />
+            <KpiCard label="Certs & Credits" value={analytics.impact.issuedCertificates} hint={`${analytics.impact.netCredits} net credits issued`} />
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+            <KpiCard label="Events Tracked" value={analytics.events.total} hint={`${analytics.applications.total} total registrations`} />
+            <KpiCard label="Attendance Rate" value={`${analytics.attendance.attendancePercentage}%`} />
+            <KpiCard label="Reported Beneficiaries" value={analytics.impact.reportedBeneficiaries} hint={`${analytics.impact.pendingImpactReports} pending review`} tone="amber" />
+            <KpiCard label="Verified Beneficiaries" value={analytics.impact.verifiedBeneficiaries} hint={`${analytics.impact.verifiedImpactReports} admin verified`} tone="sage" />
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <MiniColumnTrendChart
+              title="Monthly Platform Growth (Verified Hours)"
+              items={analytics.monthlyGrowth.map((m) => ({
+                label: m.month.slice(2),
+                value: m.verifiedHours,
+                secondary: `${m.users} users, ${m.events} events`,
+              }))}
+              unit="h"
+            />
+            <HorizontalBarChart
+              title="Events by Category"
+              items={Object.entries(analytics.events.byCategory).map(([label, value]) => ({label, value}))}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <HorizontalBarChart
+              title="Events by Status"
+              items={Object.entries(analytics.events.byStatus).map(([label, value]) => ({label, value}))}
+              barColor="#334155"
+            />
+            <HorizontalBarChart
+              title="Applications Breakdown"
+              items={[
+                {label: 'Accepted', value: analytics.applications.accepted},
+                {label: 'Pending', value: analytics.applications.pending},
+                {label: 'Waitlisted', value: analytics.applications.waitlisted},
+                {label: 'Withdrawn', value: analytics.applications.withdrawn},
+                {label: 'Rejected', value: analytics.applications.rejected},
+              ]}
+              barColor="#2F5C3D"
+            />
+          </div>
+        </>
+      ) : null}
+
+      <div className="bg-surface border border-border-subtle rounded-xl p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-ink-primary flex items-center gap-1.5">
+            <ShieldCheck className="w-4 h-4 text-sage" />
+            Social Impact Report Verification Queue
+          </h3>
+          <select value={impactFilter} onChange={(e) => setImpactFilter(e.target.value as 'reported' | 'verified' | 'rejected' | '')} className="rounded border border-border-subtle bg-canvas px-2 py-1 text-xs">
+            <option value="">All Statuses</option>
+            <option value="reported">Reported (Pending)</option>
+            <option value="verified">Verified</option>
+            <option value="rejected">Rejected</option>
+          </select>
+        </div>
+        {impactReports.length === 0 ? (
+          <p className="text-xs text-ink-secondary">No impact reports match this filter.</p>
+        ) : (
+          <div className="space-y-3">
+            {impactReports.map((r) => (
+              <div key={r.id} className="rounded-lg border border-border-subtle bg-canvas p-4 space-y-2 text-xs">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-ink-primary">{r.eventTitle}</div>
+                    <div className="text-[11px] text-ink-secondary">
+                      {r.ngoName} · {r.category} · Verified: {r.verifiedVolunteers} volunteers ({r.verifiedHours}h) · Claimed beneficiaries: <strong className="tabular-nums">{r.beneficiariesReached}</strong>
+                    </div>
+                  </div>
+                  <span className="px-2 py-0.5 text-[10px] font-semibold uppercase rounded border border-border-subtle bg-surface">
+                    {r.verificationStatus}
+                  </span>
+                </div>
+                <p className="text-ink-secondary">{r.activitiesSummary}</p>
+                <div className="flex items-center gap-2 pt-1">
+                  <button type="button" onClick={() => void handleVerifyImpact(r.id, 'verified')} className="px-3 py-1 text-[11px] font-medium text-white bg-sage rounded hover:bg-sage-hover cursor-pointer">
+                    Mark Independently Verified
+                  </button>
+                  <button type="button" onClick={() => void handleVerifyImpact(r.id, 'rejected')} className="px-3 py-1 text-[11px] font-medium rounded border border-[#FECACA] bg-[#FEF2F2] text-[#991B1B] cursor-pointer">
+                    Reject
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="bg-surface border border-border-subtle rounded-xl p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-ink-primary flex items-center gap-1.5">
+            <ShieldAlert className="w-4 h-4 text-[#92400E]" />
+            Volunteer Feedback Moderation
+          </h3>
+          <select value={feedbackFilter} onChange={(e) => setFeedbackFilter(e.target.value as 'published' | 'flagged' | 'hidden' | '')} className="rounded border border-border-subtle bg-canvas px-2 py-1 text-xs">
+            <option value="">All Statuses</option>
+            <option value="published">Published</option>
+            <option value="flagged">Flagged</option>
+            <option value="hidden">Hidden</option>
+          </select>
+        </div>
+        {feedbackList.length === 0 ? (
+          <p className="text-xs text-ink-secondary">No feedback entries match this filter.</p>
+        ) : (
+          <div className="space-y-2.5">
+            {feedbackList.map((fb) => (
+              <div key={fb.id} className="rounded-lg border border-border-subtle bg-canvas p-3.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-ink-primary">{fb.eventTitle}</span>
+                    <span className="tabular-nums text-[#92400E]">{fb.overallRating}/5</span>
+                    <span className="uppercase text-[10px] font-semibold text-ink-secondary">{fb.moderationStatus}</span>
+                  </div>
+                  {fb.comment && <p className="text-ink-secondary">{fb.comment}</p>}
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button type="button" onClick={() => void handleModerate(fb.id, 'published')} className="px-2 py-1 text-[11px] rounded border border-border-subtle bg-surface cursor-pointer">
+                    Publish
+                  </button>
+                  <button type="button" onClick={() => void handleModerate(fb.id, 'flagged')} className="px-2 py-1 text-[11px] rounded border border-[#FDE68A] bg-[#FEFCE8] text-[#854D0E] cursor-pointer">
+                    Flag
+                  </button>
+                  <button type="button" onClick={() => void handleModerate(fb.id, 'hidden')} className="px-2 py-1 text-[11px] rounded border border-[#FECACA] bg-[#FEF2F2] text-[#991B1B] cursor-pointer">
+                    Hide
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

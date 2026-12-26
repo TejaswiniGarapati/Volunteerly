@@ -1,6 +1,17 @@
 import mongoose, {Schema, type Document, type Model} from 'mongoose';
 
-export type RegistrationStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
+export type RegistrationStatus =
+  | 'pending'
+  | 'approved'
+  | 'waitlisted'
+  | 'rejected'
+  | 'cancelled';
+
+export interface IRegistrationFeedback {
+  rating: number;
+  comment: string;
+  submittedAt: Date;
+}
 
 export interface IRegistration extends Document {
   eventId: mongoose.Types.ObjectId;
@@ -8,14 +19,41 @@ export interface IRegistration extends Document {
   status: RegistrationStatus;
   motivationNote: string;
   registeredAt: Date;
+  waitlistPosition?: number | null;
+  waitlistedAt?: Date | null;
+  seatOfferedAt?: Date | null;
+  seatOfferExpiresAt?: Date | null;
   reviewedByNgoId?: mongoose.Types.ObjectId | null;
   reviewedAt?: Date | null;
   rejectionReason?: string;
   cancelledAt?: Date | null;
   cancellationReason?: string;
+  feedback?: IRegistrationFeedback | null;
   createdAt: Date;
   updatedAt: Date;
 }
+
+const registrationFeedbackSchema = new Schema<IRegistrationFeedback>(
+  {
+    rating: {
+      type: Number,
+      required: true,
+      min: 1,
+      max: 5,
+    },
+    comment: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 600,
+    },
+    submittedAt: {
+      type: Date,
+      default: Date.now,
+    },
+  },
+  {_id: false}
+);
 
 const registrationSchema = new Schema<IRegistration>(
   {
@@ -33,7 +71,7 @@ const registrationSchema = new Schema<IRegistration>(
     },
     status: {
       type: String,
-      enum: ['pending', 'approved', 'rejected', 'cancelled'],
+      enum: ['pending', 'approved', 'waitlisted', 'rejected', 'cancelled'],
       default: 'pending',
       index: true,
     },
@@ -46,6 +84,23 @@ const registrationSchema = new Schema<IRegistration>(
     registeredAt: {
       type: Date,
       default: Date.now,
+    },
+    waitlistPosition: {
+      type: Number,
+      default: null,
+      min: 1,
+    },
+    waitlistedAt: {
+      type: Date,
+      default: null,
+    },
+    seatOfferedAt: {
+      type: Date,
+      default: null,
+    },
+    seatOfferExpiresAt: {
+      type: Date,
+      default: null,
     },
     reviewedByNgoId: {
       type: Schema.Types.ObjectId,
@@ -72,14 +127,35 @@ const registrationSchema = new Schema<IRegistration>(
       trim: true,
       maxlength: 500,
     },
+    feedback: {
+      type: registrationFeedbackSchema,
+      default: null,
+    },
   },
   {
     timestamps: true,
   }
 );
 
+registrationSchema.pre('validate', function () {
+  if (
+    this.seatOfferedAt &&
+    this.seatOfferExpiresAt &&
+    this.seatOfferExpiresAt.getTime() <= this.seatOfferedAt.getTime()
+  ) {
+    this.invalidate(
+      'seatOfferExpiresAt',
+      'seatOfferExpiresAt must be after seatOfferedAt.'
+    );
+  }
+  if (this.status === 'waitlisted' && !this.waitlistedAt) {
+    this.waitlistedAt = new Date();
+  }
+});
+
 registrationSchema.index({eventId: 1, studentUserId: 1}, {unique: true});
 registrationSchema.index({eventId: 1, status: 1});
+registrationSchema.index({eventId: 1, status: 1, waitlistPosition: 1});
 registrationSchema.index({studentUserId: 1, status: 1, createdAt: -1});
 
 export const Registration: Model<IRegistration> =
