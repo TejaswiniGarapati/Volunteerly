@@ -92,6 +92,10 @@ function buildDefaultPreferencePayload() {
     preferredTimings: [] as TimingSlot[],
     volunteeringMode: 'both' as VolunteeringMode,
     allowMaybeReminders: true,
+    homeCity: '',
+    homeArea: '',
+    homePincode: '',
+    maxTravelDistanceKm: null as number | null,
     notificationPreferences: {
       frequency: 'immediate' as NotificationFrequency,
       pausePromotional: false,
@@ -113,6 +117,10 @@ function serializePreferenceResponse(
     preferredTimings?: TimingSlot[];
     volunteeringMode?: VolunteeringMode;
     allowMaybeReminders?: boolean;
+    homeCity?: string;
+    homeArea?: string;
+    homePincode?: string;
+    maxTravelDistanceKm?: number | null;
     notificationPreferences?: {
       frequency: NotificationFrequency;
       pausePromotional: boolean;
@@ -143,6 +151,10 @@ function serializePreferenceResponse(
           preferredTimings: pref.preferredTimings || [],
           volunteeringMode: pref.volunteeringMode || 'both',
           allowMaybeReminders: pref.allowMaybeReminders !== false,
+          homeCity: pref.homeCity || '',
+          homeArea: pref.homeArea || '',
+          homePincode: pref.homePincode || '',
+          maxTravelDistanceKm: pref.maxTravelDistanceKm ?? null,
           notificationPreferences: {
             frequency: pref.notificationPreferences?.frequency || 'immediate',
             pausePromotional: Boolean(pref.notificationPreferences?.pausePromotional),
@@ -446,6 +458,44 @@ export async function updateStudentPreferences(
     updatedFields.push('notificationPreferences');
   }
 
+  // Privacy-preserving coarse location updates (city, area, pincode, max travel distance)
+  if ('homeCity' in body) {
+    pref.homeCity = optionalPlainString(body.homeCity).slice(0, 80);
+    updatedFields.push('homeCity');
+  }
+  if ('homeArea' in body) {
+    pref.homeArea = optionalPlainString(body.homeArea).slice(0, 100);
+    updatedFields.push('homeArea');
+  }
+  if ('homePincode' in body) {
+    const rawPin = optionalPlainString(body.homePincode).replace(/\D/g, '');
+    if (rawPin && rawPin.length !== 6) {
+      res.status(400).json({
+        success: false,
+        error: 'homePincode must be a valid 6-digit pincode (or empty to clear).',
+      });
+      return;
+    }
+    pref.homePincode = rawPin;
+    updatedFields.push('homePincode');
+  }
+  if ('maxTravelDistanceKm' in body) {
+    if (body.maxTravelDistanceKm === null || body.maxTravelDistanceKm === '') {
+      pref.maxTravelDistanceKm = null;
+    } else {
+      const dist = Number(body.maxTravelDistanceKm);
+      if (!Number.isFinite(dist) || dist < 1 || dist > 500) {
+        res.status(400).json({
+          success: false,
+          error: 'maxTravelDistanceKm must be between 1 and 500 km (or null to clear).',
+        });
+        return;
+      }
+      pref.maxTravelDistanceKm = Math.round(dist);
+    }
+    updatedFields.push('maxTravelDistanceKm');
+  }
+
   if (updatedFields.length === 0) {
     res.status(400).json({
       success: false,
@@ -505,6 +555,10 @@ export async function resetStudentPreferences(
   pref.preferredTimings = [];
   pref.volunteeringMode = 'both';
   pref.allowMaybeReminders = true;
+  pref.homeCity = '';
+  pref.homeArea = '';
+  pref.homePincode = '';
+  pref.maxTravelDistanceKm = null;
   pref.notificationPreferences = {
     frequency: 'immediate',
     pausePromotional: false,

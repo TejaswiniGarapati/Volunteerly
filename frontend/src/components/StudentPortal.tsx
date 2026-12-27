@@ -39,6 +39,7 @@ import {
   RecommendedEventsSection,
   StudentInvitationsSection,
 } from './StudentEngagementPanels';
+import {StudentEventRecruitmentCard} from './RecruitmentSafetyPanels';
 import {
   acceptStudentWaitlistOfferApi,
   cancelStudentRegistrationApi,
@@ -1278,10 +1279,8 @@ export function StudentPortal({
                     new Date(reg.seatOfferExpiresAt as string).getTime() < Date.now();
 
                   return (
-                    <div
-                      key={reg._id}
-                      className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4"
-                    >
+                    <div key={reg._id} className="p-5 space-y-2">
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                       <div className="space-y-1.5 min-w-0">
                         <div className="flex flex-wrap items-center gap-2 text-xs text-ink-secondary">
                           <span className={`font-semibold ${statusTextTone(reg.status)}`}>
@@ -1397,7 +1396,10 @@ export function StudentPortal({
                                     const eid = reg.event!._id;
                                     void fetchStudentEventCalendarLinksApi(token, eid)
                                       .then((res) => {
-                                        if (res.googleCalendarUrl) {
+                                        if (
+                                          res.googleCalendarUrl &&
+                                          /^https:\/\//i.test(res.googleCalendarUrl)
+                                        ) {
                                           window.open(
                                             res.googleCalendarUrl,
                                             '_blank',
@@ -1452,6 +1454,14 @@ export function StudentPortal({
                           </button>
                         )}
                       </div>
+                    </div>
+                    {reg.event?._id && (
+                      <StudentEventRecruitmentCard
+                        token={token}
+                        eventId={reg.event._id}
+                        onBanner={setBanner}
+                      />
+                    )}
                     </div>
                   );
                 })}

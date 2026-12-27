@@ -29,6 +29,12 @@ import {
   moderateAdminFeedback,
   verifyAdminImpactReport,
 } from '../controllers/expansionController.ts';
+import {
+  authorizeAdminExtraExtension,
+  decideAdminScheduleException,
+  getAdminRecruitmentOversight,
+  reviewAdminOutdoorSafetyDeclaration,
+} from '../controllers/recruitmentController.ts';
 import {getAdminHealthDiagnostics} from '../controllers/healthController.ts';
 import {
   getMcaDatasetImportDetail,
@@ -149,6 +155,22 @@ export function createAdminRouter(options?: {
   adminRouter.get(
     '/impact-reports/export',
     asyncHandler(exportAdminPlatformImpactReport)
+  );
+  adminRouter.get(
+    '/recruitment-oversight',
+    asyncHandler(getAdminRecruitmentOversight)
+  );
+  adminRouter.patch(
+    '/events/:eventId/schedule-exception',
+    asyncHandler(decideAdminScheduleException)
+  );
+  adminRouter.post(
+    '/events/:eventId/authorize-extension',
+    asyncHandler(authorizeAdminExtraExtension)
+  );
+  adminRouter.patch(
+    '/safety-declarations/:declarationId/review',
+    asyncHandler(reviewAdminOutdoorSafetyDeclaration)
   );
 
   return adminRouter;

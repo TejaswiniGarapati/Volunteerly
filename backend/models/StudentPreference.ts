@@ -33,6 +33,10 @@ export interface IStudentPreference extends Document {
   preferredTimings: TimingSlot[];
   volunteeringMode: VolunteeringMode;
   allowMaybeReminders: boolean;
+  homeCity?: string;
+  homeArea?: string;
+  homePincode?: string;
+  maxTravelDistanceKm?: number | null;
   notificationPreferences: INotificationPreferences;
   categoryAffinities: Map<string, number>;
   lastDigestSentAt?: Date | null;
@@ -149,6 +153,31 @@ const studentPreferenceSchema = new Schema<IStudentPreference>(
     allowMaybeReminders: {
       type: Boolean,
       default: true,
+    },
+    // Privacy-preserving coarse location only — NO street/residential address is stored or shared
+    homeCity: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 80,
+    },
+    homeArea: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 100,
+    },
+    homePincode: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 12,
+    },
+    maxTravelDistanceKm: {
+      type: Number,
+      default: null,
+      min: 1,
+      max: 500,
     },
     notificationPreferences: {
       type: notificationPreferencesSchema,

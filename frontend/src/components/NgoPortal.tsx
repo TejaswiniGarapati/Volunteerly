@@ -24,6 +24,7 @@ import {
 } from './NgoAnalyticsImpactPanel';
 import {NgoCertificateManagement} from './NgoCertificateManagement';
 import {NgoEngagementPanel} from './NgoEngagementPanel';
+import {NgoRecruitmentSafetyPanel} from './RecruitmentSafetyPanels';
 import {
   approveNgoRegistrationApi,
   createNgoEventApi,
@@ -68,6 +69,7 @@ type NgoTopSection =
 type EventManageTab =
   | 'overview'
   | 'engagement'
+  | 'recruitment'
   | 'applicants'
   | 'tasks'
   | 'attendance'
@@ -96,6 +98,7 @@ const MANAGE_TABS: Array<{
 }> = [
   {id: 'overview', label: 'Details & Edit', icon: FolderKanban},
   {id: 'engagement', label: 'Engagement & Waitlist', icon: BarChart3},
+  {id: 'recruitment', label: 'Recruitment & Safety', icon: ShieldCheck},
   {id: 'applicants', label: 'Applicants', icon: Users},
   {id: 'tasks', label: 'Tasks', icon: ClipboardList},
   {id: 'attendance', label: 'Attendance', icon: CheckCircle2},
@@ -221,6 +224,13 @@ export function NgoPortal() {
   const [cStartDate, setCStartDate] = useState(defaults.start);
   const [cEndDate, setCEndDate] = useState(defaults.end);
   const [cMaxVolunteers, setCMaxVolunteers] = useState('25');
+  const [cMinVolunteers, setCMinVolunteers] = useState('5');
+  const [cIsOutdoor, setCIsOutdoor] = useState(false);
+  const [cEventTimezone, setCEventTimezone] = useState('Asia/Kolkata');
+  const [cEventCity, setCEventCity] = useState(ngoProfile?.city || '');
+  const [cEventArea, setCEventArea] = useState('');
+  const [cEventPincode, setCEventPincode] = useState('');
+  const [cScheduleMode, setCScheduleMode] = useState<'enforced' | 'legacy'>('enforced');
   const [cCreditMode, setCCreditMode] = useState<CreditAwardMode>('per_event');
   const [cCreditsOffered, setCCreditsOffered] = useState('15');
   const [cMaxCredits, setCMaxCredits] = useState('15');
@@ -531,18 +541,28 @@ export function NgoPortal() {
         endDate: new Date(cEndDate).toISOString(),
         registrationDeadline: new Date(cDeadline).toISOString(),
         maxVolunteers: Number(cMaxVolunteers),
+        minVolunteers: Math.max(1, Math.min(Number(cMaxVolunteers) || 1, Number(cMinVolunteers) || 1)),
         creditAwardMode: cCreditMode,
         creditsOffered: Number(cCreditsOffered),
         maxCreditsPerEvent: Number(cMaxCredits),
         requiredSkills: skillsArray,
         status: cStatus,
+        isOutdoor: cIsOutdoor,
+        eventTimezone: cEventTimezone.trim() || 'Asia/Kolkata',
+        eventCity: cEventCity.trim(),
+        eventArea: cEventArea.trim(),
+        eventPincode: cEventPincode.trim(),
+        applicationScheduleMode: cScheduleMode,
       });
       setBanner({type: 'success', text: res.message});
       setCTitle('');
       setCDescription('');
       setCSkills('');
+      setCEventArea('');
+      setCEventPincode('');
+      setCIsOutdoor(false);
       await loadEvents();
-      openManageEvent(res.event._id, 'overview');
+      openManageEvent(res.event._id, cIsOutdoor ? 'recruitment' : 'overview');
     } catch (err) {
       setBanner({
         type: 'error',
@@ -1670,6 +1690,19 @@ export function NgoPortal() {
                     Remote volunteering event
                   </label>
 
+                  <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={cIsOutdoor}
+                      onChange={(e) => {
+                        setCIsOutdoor(e.target.checked);
+                        if (e.target.checked) setCStatus('draft');
+                      }}
+                      className="rounded border-border-subtle text-sage"
+                    />
+                    Outdoor event (safety agreement required)
+                  </label>
+
                   <div className="flex items-center gap-2">
                     <label htmlFor="ce-status" className="text-xs text-ink-secondary">
                       Initial status
@@ -1685,6 +1718,82 @@ export function NgoPortal() {
                     </select>
                   </div>
                 </div>
+              </div>
+
+              <div className="rounded-lg border border-border-subtle bg-canvas/50 p-4 space-y-3">
+                <div className="text-xs font-semibold uppercase tracking-wide text-ink-secondary">
+                  Recruitment Schedule &amp; Coarse Location (Optional)
+                </div>
+                <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                  <label className="block text-xs font-medium space-y-1">
+                    <span>Min Volunteers</span>
+                    <input
+                      type="number"
+                      min={1}
+                      value={cMinVolunteers}
+                      onChange={(e) => setCMinVolunteers(e.target.value)}
+                      className="w-full px-3 py-1.5 text-sm font-mono bg-surface border border-border-subtle rounded-lg"
+                    />
+                  </label>
+                  <label className="block text-xs font-medium space-y-1">
+                    <span>Event Timezone</span>
+                    <input
+                      type="text"
+                      value={cEventTimezone}
+                      onChange={(e) => setCEventTimezone(e.target.value)}
+                      placeholder="Asia/Kolkata"
+                      className="w-full px-3 py-1.5 text-sm bg-surface border border-border-subtle rounded-lg"
+                    />
+                  </label>
+                  <label className="block text-xs font-medium space-y-1">
+                    <span>Schedule Rule</span>
+                    <select
+                      value={cScheduleMode}
+                      onChange={(e) => setCScheduleMode(e.target.value as 'enforced' | 'legacy')}
+                      className="w-full px-2.5 py-1.5 text-xs bg-surface border border-border-subtle rounded-lg"
+                    >
+                      <option value="enforced">Auto 25d open / 20d close</option>
+                      <option value="legacy">Manual deadline</option>
+                    </select>
+                  </label>
+                  <label className="block text-xs font-medium space-y-1">
+                    <span>City</span>
+                    <input
+                      type="text"
+                      value={cEventCity}
+                      onChange={(e) => setCEventCity(e.target.value)}
+                      placeholder="Hyderabad"
+                      className="w-full px-3 py-1.5 text-sm bg-surface border border-border-subtle rounded-lg"
+                    />
+                  </label>
+                  <label className="block text-xs font-medium space-y-1">
+                    <span>Area / Pincode</span>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={cEventArea}
+                        onChange={(e) => setCEventArea(e.target.value)}
+                        placeholder="Area"
+                        className="w-1/2 px-2 py-1.5 text-xs bg-surface border border-border-subtle rounded-lg"
+                      />
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={cEventPincode}
+                        onChange={(e) => setCEventPincode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="500081"
+                        className="w-1/2 px-2 py-1.5 text-xs font-mono bg-surface border border-border-subtle rounded-lg"
+                      />
+                    </div>
+                  </label>
+                </div>
+                {cIsOutdoor && (
+                  <p className="text-[11px] text-amber-800">
+                    Outdoor events save as draft until you accept the Mandatory Outdoor-Event
+                    Responsibility Agreement under the event&apos;s Recruitment &amp; Safety tab.
+                  </p>
+                )}
               </div>
 
               <div className="flex justify-end gap-2 pt-2">
@@ -2699,6 +2808,19 @@ export function NgoPortal() {
                     }}
                     onBanner={setBanner}
                     onSessionExpired={() => void refreshSession()}
+                  />
+                )}
+
+                {/* SUB-TAB: RECRUITMENT & SAFETY */}
+                {manageTab === 'recruitment' && (
+                  <NgoRecruitmentSafetyPanel
+                    token={token}
+                    eventId={selectedEvent._id}
+                    onEventChanged={() => {
+                      void loadSelectedEventDetail(selectedEvent._id);
+                      void loadEvents();
+                    }}
+                    onBanner={setBanner}
                   />
                 )}
 

@@ -13,6 +13,23 @@ export interface IRegistrationFeedback {
   submittedAt: Date;
 }
 
+export interface ISelectionBreakdown {
+  skillsQualifications: number;
+  volunteeringExperience: number;
+  distance: number;
+  availability: number;
+  reliability: number;
+}
+
+export interface ISelectionDecisionEntry {
+  decision: 'scored' | 'approved' | 'rejected' | 'waitlisted' | 'cancelled' | 'seat_offered';
+  reason: string;
+  actorUserId?: mongoose.Types.ObjectId | null;
+  actorRole: 'ngo' | 'admin' | 'system' | 'student';
+  scoreAtDecision?: number | null;
+  decidedAt: Date;
+}
+
 export interface IRegistration extends Document {
   eventId: mongoose.Types.ObjectId;
   studentUserId: mongoose.Types.ObjectId;
@@ -29,6 +46,11 @@ export interface IRegistration extends Document {
   cancelledAt?: Date | null;
   cancellationReason?: string;
   feedback?: IRegistrationFeedback | null;
+  selectionScore?: number | null;
+  selectionBreakdown?: ISelectionBreakdown | null;
+  selectionReasons?: string[];
+  estimatedDistanceKm?: number | null;
+  decisionHistory?: ISelectionDecisionEntry[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -130,6 +152,58 @@ const registrationSchema = new Schema<IRegistration>(
     feedback: {
       type: registrationFeedbackSchema,
       default: null,
+    },
+    selectionScore: {
+      type: Number,
+      default: null,
+      min: 0,
+      max: 100,
+    },
+    selectionBreakdown: {
+      type: new Schema<ISelectionBreakdown>(
+        {
+          skillsQualifications: {type: Number, default: 0},
+          volunteeringExperience: {type: Number, default: 0},
+          distance: {type: Number, default: 0},
+          availability: {type: Number, default: 0},
+          reliability: {type: Number, default: 0},
+        },
+        {_id: false}
+      ),
+      default: null,
+    },
+    selectionReasons: {
+      type: [String],
+      default: [],
+    },
+    estimatedDistanceKm: {
+      type: Number,
+      default: null,
+      min: 0,
+    },
+    decisionHistory: {
+      type: [
+        new Schema<ISelectionDecisionEntry>(
+          {
+            decision: {
+              type: String,
+              enum: ['scored', 'approved', 'rejected', 'waitlisted', 'cancelled', 'seat_offered'],
+              required: true,
+            },
+            reason: {type: String, default: '', trim: true, maxlength: 500},
+            actorUserId: {type: Schema.Types.ObjectId, ref: 'User', default: null},
+            actorRole: {
+              type: String,
+              enum: ['ngo', 'admin', 'system', 'student'],
+              default: 'system',
+            },
+            scoreAtDecision: {type: Number, default: null},
+            decidedAt: {type: Date, default: Date.now},
+          },
+          {_id: false}
+        ),
+      ],
+      default: [],
     },
   },
   {

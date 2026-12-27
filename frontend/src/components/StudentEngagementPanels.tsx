@@ -942,6 +942,10 @@ export function InterestManagementSection({
   const [skillsInput, setSkillsInput] = useState('');
   const [qualificationsInput, setQualificationsInput] = useState('');
   const [locationsInput, setLocationsInput] = useState('');
+  const [homeCity, setHomeCity] = useState('');
+  const [homeArea, setHomeArea] = useState('');
+  const [homePincode, setHomePincode] = useState('');
+  const [maxTravelDistanceKm, setMaxTravelDistanceKm] = useState('25');
   const [days, setDays] = useState<string[]>([]);
   const [timings, setTimings] = useState<string[]>([]);
   const [mode, setMode] = useState<VolunteeringMode>('both');
@@ -952,6 +956,12 @@ export function InterestManagementSection({
     setSkillsInput((prefs.skills || []).join(', '));
     setQualificationsInput((prefs.qualifications || []).join(', '));
     setLocationsInput((prefs.preferredLocations || []).join(', '));
+    setHomeCity(prefs.homeCity || '');
+    setHomeArea(prefs.homeArea || '');
+    setHomePincode(prefs.homePincode || '');
+    setMaxTravelDistanceKm(
+      prefs.maxTravelDistanceKm != null ? String(prefs.maxTravelDistanceKm) : ''
+    );
     setDays(prefs.preferredDays || []);
     setTimings(prefs.preferredTimings || []);
     setMode(prefs.volunteeringMode || 'both');
@@ -988,11 +998,19 @@ export function InterestManagementSection({
     if (saving) return;
     setSaving(true);
     try {
+      const parsedMaxDist = maxTravelDistanceKm.trim()
+        ? Number(maxTravelDistanceKm.trim())
+        : null;
       const res = await updateStudentPreferencesApi(token, {
         preferredCategories: categories,
         skills: splitTags(skillsInput),
         qualifications: splitTags(qualificationsInput),
         preferredLocations: splitTags(locationsInput),
+        homeCity: homeCity.trim(),
+        homeArea: homeArea.trim(),
+        homePincode: homePincode.trim(),
+        maxTravelDistanceKm:
+          parsedMaxDist !== null && Number.isFinite(parsedMaxDist) ? parsedMaxDist : null,
         preferredDays: days,
         preferredTimings: timings,
         volunteeringMode: mode,
@@ -1128,6 +1146,63 @@ export function InterestManagementSection({
             />
           </label>
         </div>
+
+        {/* Privacy-preserving Approximate Location Matching */}
+        <fieldset className="space-y-2 rounded-lg border border-border-subtle bg-canvas/50 p-4">
+          <legend className="px-1 text-xs font-semibold uppercase tracking-wide text-ink-secondary">
+            Approximate Home Location (Optional · Privacy-Preserving)
+          </legend>
+          <p className="text-[11px] text-ink-secondary">
+            Used only to estimate approximate distance to in-person events. Never share a street
+            address; you can update or clear this anytime.
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+            <label className="block space-y-1 text-xs font-medium text-ink-primary">
+              <span>City</span>
+              <input
+                type="text"
+                value={homeCity}
+                onChange={(e) => setHomeCity(e.target.value)}
+                placeholder="Hyderabad"
+                className="w-full px-3 py-2 text-sm bg-surface border border-border-subtle rounded-lg"
+              />
+            </label>
+            <label className="block space-y-1 text-xs font-medium text-ink-primary">
+              <span>Area / Locality</span>
+              <input
+                type="text"
+                value={homeArea}
+                onChange={(e) => setHomeArea(e.target.value)}
+                placeholder="Madhapur"
+                className="w-full px-3 py-2 text-sm bg-surface border border-border-subtle rounded-lg"
+              />
+            </label>
+            <label className="block space-y-1 text-xs font-medium text-ink-primary">
+              <span>Pincode (6 digits)</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                value={homePincode}
+                onChange={(e) => setHomePincode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="500081"
+                className="w-full px-3 py-2 text-sm font-mono bg-surface border border-border-subtle rounded-lg"
+              />
+            </label>
+            <label className="block space-y-1 text-xs font-medium text-ink-primary">
+              <span>Max Travel Distance (km)</span>
+              <input
+                type="number"
+                min={1}
+                max={500}
+                value={maxTravelDistanceKm}
+                onChange={(e) => setMaxTravelDistanceKm(e.target.value)}
+                placeholder="25"
+                className="w-full px-3 py-2 text-sm font-mono bg-surface border border-border-subtle rounded-lg"
+              />
+            </label>
+          </div>
+        </fieldset>
 
         {/* Volunteering Mode */}
         <fieldset className="space-y-2">

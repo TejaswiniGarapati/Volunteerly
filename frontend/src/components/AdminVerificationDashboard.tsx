@@ -3,6 +3,7 @@ import {Eye, FileText, RefreshCw, ShieldCheck, X} from 'lucide-react';
 import {useAuth} from '../context/AuthContext';
 import {AdminAnalyticsModerationPanel} from './AdminAnalyticsModerationPanel';
 import {AdminEngagementMonitoringPanel} from './AdminEngagementMonitoringPanel';
+import {AdminRecruitmentOversightPanel} from './RecruitmentSafetyPanels';
 import {McaDatasetImportPanel} from './McaDatasetImportPanel';
 import {
   adminUpdateNgoSignatoryApi,
@@ -1218,14 +1219,20 @@ export function AdminVerificationDashboard() {
                             {log.officialSourceUrl && (
                               <div className="text-[11px]">
                                 <span className="text-ink-secondary">Official Source URL: </span>
-                                <a
-                                  href={log.officialSourceUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="font-mono text-sage underline underline-offset-2"
-                                >
-                                  {log.officialSourceUrl}
-                                </a>
+                                {/^https?:\/\//i.test(log.officialSourceUrl) ? (
+                                  <a
+                                    href={log.officialSourceUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="font-mono text-sage underline underline-offset-2"
+                                  >
+                                    {log.officialSourceUrl}
+                                  </a>
+                                ) : (
+                                  <span className="font-mono text-ink-secondary">
+                                    {log.officialSourceUrl}
+                                  </span>
+                                )}
                               </div>
                             )}
                           </div>
@@ -1772,6 +1779,9 @@ export function AdminVerificationDashboard() {
 
       {/* Admin-only Platform Analytics, Impact Verification & Feedback Moderation */}
       <AdminAnalyticsModerationPanel token={token} />
+
+      {/* Admin-only Recruitment Timeline, Extension & Outdoor Safety Oversight */}
+      <AdminRecruitmentOversightPanel token={token} />
 
       {/* Audit Log Section */}
       <section className="bg-surface border border-border-subtle rounded-xl p-6 space-y-4">

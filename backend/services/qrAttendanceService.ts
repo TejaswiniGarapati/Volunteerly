@@ -7,6 +7,7 @@ import {Event} from '../models/Event.ts';
 import {EventQrSession, type QrSessionPurpose} from '../models/EventQrSession.ts';
 import {QrCheckIn} from '../models/QrCheckIn.ts';
 import {Registration, type RegistrationStatus} from '../models/Registration.ts';
+import {StudentSafetyAcknowledgement} from '../models/StudentSafetyAcknowledgement.ts';
 import {APPROVED_REGISTRATION_STATUSES} from '../utils/eventLifecycle.ts';
 
 function sha256Hex(value: string): string {
@@ -128,6 +129,21 @@ export async function processStudentQrScan(params: {
 
   const nowDate = new Date(now);
   if (purpose === 'check_in') {
+    const eventDoc = await Event.findById(eventId).select('isOutdoor title').lean();
+    if (eventDoc?.isOutdoor) {
+      const ack = await StudentSafetyAcknowledgement.findOne({
+        eventId,
+        studentUserId: params.studentUserId,
+      }).lean();
+      if (!ack) {
+        return {
+          ok: false as const,
+          status: 403,
+          error:
+            'Please acknowledge the outdoor event safety instructions in your Student Portal before checking in.',
+        };
+      }
+    }
     const existing = await QrCheckIn.findOne({eventId, studentUserId: params.studentUserId});
     if (existing) {
       return {

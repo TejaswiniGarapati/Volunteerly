@@ -31,8 +31,20 @@ import {evaluateEventMatchForStudent} from '../services/matchingService.ts';
 import {
   enqueueEmailForExistingNotification,
   notifyEventUpdate,
+  notifyImportantVolunteeringUpdate,
+  notifyOutdoorSafetyInstructions,
   notifyRegistrationStatus,
 } from '../services/notificationService.ts';
+import {
+  computeApplicantSelectionScore,
+  isOutdoorSafetyReadyForPublish,
+} from '../services/recruitmentService.ts';
+import {
+  computeApplicationWindow,
+  deriveRecruitmentStatus,
+  isValidIanaTimezone,
+  normalizeEventTimezone,
+} from '../utils/recruitmentTimeline.ts';
 import {roundCredits} from '../utils/creditCalculator.ts';
 import {
   TIMING_SLOTS,
@@ -493,9 +505,33 @@ export async function registerForEvent(
   }
 
   const now = new Date();
-  if (now.getTime() > new Date(event.registrationDeadline).getTime()) {
+  if (
+    event.applicationScheduleMode === 'enforced' &&
+    event.applicationOpenAt &&
+    now.getTime() < new Date(event.applicationOpenAt).getTime()
+  ) {
     res.status(400).json({
       success: false,
+      code: 'APPLICATIONS_NOT_OPEN',
+      applicationOpenAt: event.applicationOpenAt,
+      error: `Applications for this event open on ${new Date(event.applicationOpenAt).toUTCString()} (25 days before the event).`,
+    });
+    return;
+  }
+
+  if (now.getTime() > new Date(event.registrationDeadline).getTime()) {
+    if (event.recruitmentStatus !== 'closed' && event.recruitmentStatus !== 'underflow') {
+      event.recruitmentStatus =
+        typeof event.minVolunteers === 'number' &&
+        event.minVolunteers > 0 &&
+        event.registeredCount < event.minVolunteers
+          ? 'underflow'
+          : 'closed';
+      await event.save().catch(() => undefined);
+    }
+    res.status(400).json({
+      success: false,
+      code: 'APPLICATIONS_CLOSED',
       error: 'The registration deadline for this event has passed.',
     });
     return;
@@ -776,6 +812,56 @@ export async function createNgoEvent(
     minVolunteers = parsedMin;
   }
 
+  const eventTimezone =
+    body.eventTimezone !== undefined && body.eventTimezone !== ''
+      ? (() => {
+          const tz = optionalPlainString(body.eventTimezone);
+          if (!isValidIanaTimezone(tz)) {
+            const err = new Error(`Invalid IANA eventTimezone '${tz}'.`) as Error & {statusCode?: number};
+            err.statusCode = 400;
+            throw err;
+          }
+          return tz;
+        })()
+      : normalizeEventTimezone(undefined);
+
+  const scheduleMode: 'enforced' | 'legacy' =
+    body.applicationScheduleMode === 'enforced' || body.enforceSchedulePolicy === true
+      ? 'enforced'
+      : 'legacy';
+
+  const windowInfo = computeApplicationWindow(startDate, eventTimezone, new Date());
+  const isOutdoor = Boolean(body.isOutdoor === true || body.isOutdoor === 'true');
+  const safetyInstructions = optionalPlainString(body.safetyInstructions).slice(0, 2500);
+  const eventCity = optionalPlainString(body.eventCity).slice(0, 80);
+  const eventArea = optionalPlainString(body.eventArea).slice(0, 120);
+  const eventPincode = optionalPlainString(body.eventPincode).replace(/\D/g, '').slice(0, 6);
+
+  if (scheduleMode === 'enforced' && windowInfo.requiresAdminException && requestedStatus === 'published') {
+    res.status(400).json({
+      success: false,
+      code: 'ADMIN_EXCEPTION_REQUIRED',
+      applicationOpenAt: windowInfo.applicationOpenAt,
+      applicationCloseAt: windowInfo.applicationCloseAt,
+      error:
+        'Events scheduled less than 25 days ahead must be saved as Draft to request an authorized Admin exception, or rescheduled at least 25 days in advance.',
+    });
+    return;
+  }
+
+  if (isOutdoor && requestedStatus === 'published') {
+    res.status(400).json({
+      success: false,
+      code: 'OUTDOOR_SAFETY_REQUIRED',
+      error:
+        'Outdoor events must be saved as Draft first. Complete and accept the Outdoor-Event Responsibility Agreement before publishing.',
+    });
+    return;
+  }
+
+  const effectiveDeadline =
+    scheduleMode === 'enforced' ? windowInfo.applicationCloseAt : registrationDeadline;
+
   const event = await Event.create({
     ngoUserId: ngoUser._id,
     title,
@@ -785,7 +871,7 @@ export async function createNgoEvent(
     isRemote,
     startDate,
     endDate,
-    registrationDeadline,
+    registrationDeadline: effectiveDeadline,
     maxVolunteers,
     minVolunteers,
     registeredCount: 0,
@@ -800,6 +886,30 @@ export async function createNgoEvent(
     matchingConfig,
     status: requestedStatus,
     publishedAt: requestedStatus === 'published' ? new Date() : null,
+    eventTimezone,
+    applicationOpenAt: windowInfo.applicationOpenAt,
+    applicationCloseAt: scheduleMode === 'enforced' ? windowInfo.applicationCloseAt : registrationDeadline,
+    applicationScheduleMode: scheduleMode,
+    recruitmentStatus: deriveRecruitmentStatus({
+      eventStatus: requestedStatus,
+      applicationScheduleMode: scheduleMode,
+      applicationOpenAt: windowInfo.applicationOpenAt,
+      applicationCloseAt: scheduleMode === 'enforced' ? windowInfo.applicationCloseAt : registrationDeadline,
+      registrationDeadline: effectiveDeadline,
+      registeredCount: 0,
+      maxVolunteers,
+      minVolunteers,
+      extensionCount: 0,
+    }),
+    requiresAdminException: scheduleMode === 'enforced' && windowInfo.requiresAdminException,
+    adminExceptionStatus:
+      scheduleMode === 'enforced' && windowInfo.requiresAdminException ? 'pending' : 'none',
+    isOutdoor,
+    safetyDeclarationStatus: isOutdoor ? 'pending' : 'not_required',
+    safetyInstructions,
+    eventCity,
+    eventArea,
+    eventPincode,
   });
 
   await AuditLog.create({
@@ -1276,9 +1386,49 @@ async function transitionOwnedEvent(
       skipInAppForIds: affectedStudentIds,
     }).catch(() => undefined);
   } else {
+    if (nextStatus === 'published') {
+      if (
+        event.applicationScheduleMode === 'enforced' &&
+        event.requiresAdminException &&
+        event.adminExceptionStatus !== 'approved'
+      ) {
+        res.status(403).json({
+          success: false,
+          code: 'ADMIN_EXCEPTION_REQUIRED',
+          error:
+            'This event is scheduled less than 25 days out and requires an approved Admin schedule exception before publishing.',
+        });
+        return;
+      }
+      const safetyCheck = await isOutdoorSafetyReadyForPublish(event);
+      if (!safetyCheck.ready) {
+        res.status(400).json({
+          success: false,
+          code: 'OUTDOOR_SAFETY_REQUIRED',
+          error: safetyCheck.error,
+        });
+        return;
+      }
+    }
     event.status = nextStatus;
-    if (nextStatus === 'published') event.publishedAt = event.publishedAt || new Date();
-    if (nextStatus === 'completed') event.completedAt = new Date();
+    if (nextStatus === 'published') {
+      event.publishedAt = event.publishedAt || new Date();
+      event.recruitmentStatus = deriveRecruitmentStatus({
+        eventStatus: 'published',
+        applicationScheduleMode: event.applicationScheduleMode,
+        applicationOpenAt: event.applicationOpenAt,
+        applicationCloseAt: event.applicationCloseAt,
+        registrationDeadline: event.registrationDeadline,
+        registeredCount: event.registeredCount,
+        maxVolunteers: event.maxVolunteers,
+        minVolunteers: event.minVolunteers,
+        extensionCount: event.extensionCount || 0,
+      });
+    }
+    if (nextStatus === 'completed') {
+      event.completedAt = new Date();
+      event.recruitmentStatus = 'completed';
+    }
     await event.save();
   }
 
@@ -1567,6 +1717,58 @@ export async function approveNgoRegistration(
     skipInApp: true,
   });
 
+  if (finalEvent?.isOutdoor) {
+    await notifyOutdoorSafetyInstructions({
+      recipientUserId: registration.studentUserId,
+      event: finalEvent,
+    }).catch(() => undefined);
+  }
+
+  if (finalEvent && finalEvent.registeredCount >= finalEvent.maxVolunteers) {
+    finalEvent.recruitmentStatus = 'overflow';
+    await finalEvent.save().catch(() => undefined);
+    await notifyImportantVolunteeringUpdate({
+      recipientUserId: finalEvent.ngoUserId,
+      event: finalEvent,
+      type: 'event_update',
+      title: `Capacity Reached: ${finalEvent.title}`,
+      message: `Approved volunteers reached maximum capacity (${finalEvent.maxVolunteers}). New applicants will be blocked or waitlisted.`,
+      deepLink: `/ngo/events/${finalEvent._id}`,
+      dedupeKey: `cap-reached:${finalEvent._id}`,
+    }).catch(() => undefined);
+  }
+
+  // Record explainable selection score snapshot in decisionHistory asynchronously-safe
+  try {
+    const scoreRes = await computeApplicantSelectionScore({
+      event: finalEvent || event,
+      studentUserId: registration.studentUserId,
+    });
+    await Registration.updateOne(
+      {_id: registration._id},
+      {
+        $set: {
+          selectionScore: scoreRes.totalScore,
+          selectionBreakdown: scoreRes.breakdown,
+          selectionReasons: scoreRes.reasons.slice(0, 10),
+          estimatedDistanceKm: scoreRes.distanceEstimate.distanceKm,
+        },
+        $push: {
+          decisionHistory: {
+            decision: 'approved',
+            reason: 'Approved by organizing NGO representative.',
+            actorUserId: ngoUser._id,
+            actorRole: 'ngo',
+            scoreAtDecision: scoreRes.totalScore,
+            decidedAt: new Date(),
+          },
+        },
+      }
+    );
+  } catch {
+    // Do not break legacy mocked environments
+  }
+
   res.status(200).json({
     success: true,
     message: 'Volunteer registration approved.',
@@ -1629,6 +1831,16 @@ export async function rejectNgoRegistration(
         reviewedByNgoId: ngoUser._id,
         reviewedAt: new Date(),
         rejectionReason,
+      },
+      $push: {
+        decisionHistory: {
+          decision: 'rejected',
+          reason: rejectionReason,
+          actorUserId: ngoUser._id,
+          actorRole: 'ngo',
+          scoreAtDecision: registration.selectionScore ?? null,
+          decidedAt: new Date(),
+        },
       },
     },
     {new: true}

@@ -286,14 +286,20 @@ export function McaDatasetImportPanel({
                       <div className="text-[10px] text-ink-secondary">
                         {imp.coverage} · {imp.fileName} ({imp.fileFormat.toUpperCase()})
                       </div>
-                      <a
-                        href={imp.sourceUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-[10px] font-mono text-sage underline"
-                      >
-                        {imp.sourceUrl}
-                      </a>
+                      {/^https?:\/\//i.test(imp.sourceUrl) ? (
+                        <a
+                          href={imp.sourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[10px] font-mono text-sage underline"
+                        >
+                          {imp.sourceUrl}
+                        </a>
+                      ) : (
+                        <span className="text-[10px] font-mono text-ink-secondary">
+                          {imp.sourceUrl}
+                        </span>
+                      )}
                       {imp.errorSummary && (
                         <div className="text-[10px] text-[#991B1B] mt-0.5">
                           {imp.errorSummary}

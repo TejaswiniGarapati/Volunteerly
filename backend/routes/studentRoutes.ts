@@ -34,6 +34,10 @@ import {
   submitStudentFeedback,
   updateStudentPortfolioSettings,
 } from '../controllers/expansionController.ts';
+import {
+  acknowledgeStudentEventSafety,
+  getStudentEventRecruitmentInfo,
+} from '../controllers/recruitmentController.ts';
 import {asyncHandler} from '../middleware/asyncHandler.ts';
 import {requireAuth, requireRole} from '../middleware/auth.ts';
 import {
@@ -110,6 +114,14 @@ studentRouter.get(
 studentRouter.get(
   '/events/:eventId/calendar.ics',
   asyncHandler(downloadStudentEventIcs)
+);
+studentRouter.get(
+  '/events/:eventId/recruitment',
+  asyncHandler(getStudentEventRecruitmentInfo)
+);
+studentRouter.post(
+  '/events/:eventId/safety-acknowledge',
+  asyncHandler(acknowledgeStudentEventSafety)
 );
 
 export default studentRouter;

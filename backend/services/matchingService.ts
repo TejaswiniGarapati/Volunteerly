@@ -20,6 +20,11 @@ import {
 } from '../utils/engagementConstants.ts';
 import {ACTIVE_REGISTRATION_STATUSES} from '../utils/eventLifecycle.ts';
 
+import {
+  distanceEstimateToRatio,
+  estimateApproximateDistance,
+} from './locationService.ts';
+
 export interface PreferenceSnapshot {
   preferredCategories: string[];
   skills: string[];
@@ -28,6 +33,10 @@ export interface PreferenceSnapshot {
   preferredDays: DayOfWeek[];
   preferredTimings: TimingSlot[];
   volunteeringMode: VolunteeringMode;
+  homeCity?: string;
+  homeArea?: string;
+  homePincode?: string;
+  maxTravelDistanceKm?: number | null;
   categoryAffinities: Map<string, number> | Record<string, number>;
 }
 
@@ -419,17 +428,41 @@ export function evaluateEventMatchForStudent(params: {
     matchReasons.push('On-site event matches your In-Person volunteering preference');
   }
 
-  // Location match
+  // Location match (coarse city/area/pincode distance, no penalty when missing)
   const preferredLocations = Array.isArray(preference?.preferredLocations)
     ? preference!.preferredLocations.map(normalizeToken).filter(Boolean)
     : [];
   const eventLocationNorm = normalizeToken(event.location);
+  const eventAny = event as Partial<IEvent>;
+  const hasCoarseStudentLoc = Boolean(
+    preference?.homeCity || preference?.homeArea || preference?.homePincode
+  );
   let locationScore = 0;
   if (event.isRemote) {
     if (preferredMode !== 'offline') {
       locationScore = config.locationWeight;
       matchReasons.push('Remote event — accessible from any location');
     }
+  } else if (hasCoarseStudentLoc) {
+    const dist = estimateApproximateDistance({
+      student: {
+        city: preference?.homeCity,
+        area: preference?.homeArea,
+        pincode: preference?.homePincode,
+        rawText: preferredLocations[0] || '',
+      },
+      event: {
+        city: eventAny.eventCity,
+        area: eventAny.eventArea,
+        pincode: eventAny.eventPincode,
+        rawText: event.location,
+      },
+      isRemote: false,
+      maxTravelDistanceKm: preference?.maxTravelDistanceKm ?? null,
+    });
+    const ratio = distanceEstimateToRatio(dist, preference?.maxTravelDistanceKm ?? null);
+    locationScore = Math.round(config.locationWeight * ratio * 100) / 100;
+    matchReasons.push(dist.proximityLabel);
   } else if (preferredLocations.length > 0) {
     const locMatch = preferredLocations.some(
       (loc) => eventLocationNorm.includes(loc) || loc.includes(eventLocationNorm)
@@ -439,7 +472,7 @@ export function evaluateEventMatchForStudent(params: {
       matchReasons.push(`Location matches your preference: ${event.location}`);
     }
   } else if (preferredMode !== 'online') {
-    locationScore = Math.round(config.locationWeight * 0.4 * 100) / 100;
+    locationScore = Math.round(config.locationWeight * 0.6 * 100) / 100;
   }
 
   // Schedule match (day of week + timing slot)

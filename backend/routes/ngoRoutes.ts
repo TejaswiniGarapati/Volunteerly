@@ -54,6 +54,15 @@ import {
   revokeNgoQrSession,
   upsertNgoImpactReport,
 } from '../controllers/expansionController.ts';
+import {
+  extendNgoEventTwoDays,
+  getNgoEventSelectionBoard,
+  getNgoOutdoorSafetyDeclaration,
+  moveNgoRegistrationToWaitlist,
+  requestNgoAdminException,
+  scoreNgoEventCandidates,
+  submitNgoOutdoorSafetyDeclaration,
+} from '../controllers/recruitmentController.ts';
 import {asyncHandler} from '../middleware/asyncHandler.ts';
 import {requireAuth, requireRole} from '../middleware/auth.ts';
 import {shortageInviteLimiter} from '../middleware/rateLimit.ts';
@@ -154,6 +163,34 @@ ngoRouter.put('/events/:eventId/impact-report', asyncHandler(upsertNgoImpactRepo
 ngoRouter.get(
   '/events/:eventId/impact-report/export',
   asyncHandler(downloadNgoImpactReport)
+);
+ngoRouter.get(
+  '/events/:eventId/selection-board',
+  asyncHandler(getNgoEventSelectionBoard)
+);
+ngoRouter.post(
+  '/events/:eventId/selection-scores/recalculate',
+  asyncHandler(scoreNgoEventCandidates)
+);
+ngoRouter.post(
+  '/registrations/:registrationId/waitlist',
+  asyncHandler(moveNgoRegistrationToWaitlist)
+);
+ngoRouter.post(
+  '/events/:eventId/extend-two-days',
+  asyncHandler(extendNgoEventTwoDays)
+);
+ngoRouter.post(
+  '/events/:eventId/request-exception',
+  asyncHandler(requestNgoAdminException)
+);
+ngoRouter.get(
+  '/events/:eventId/safety-declaration',
+  asyncHandler(getNgoOutdoorSafetyDeclaration)
+);
+ngoRouter.put(
+  '/events/:eventId/safety-declaration',
+  asyncHandler(submitNgoOutdoorSafetyDeclaration)
 );
 
 export default ngoRouter;

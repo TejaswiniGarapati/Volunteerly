@@ -14,6 +14,25 @@ export type EventStatus =
   | 'completed'
   | 'cancelled';
 
+export type RecruitmentStatus =
+  | 'scheduled'
+  | 'open'
+  | 'closed'
+  | 'overflow'
+  | 'underflow'
+  | 'extended'
+  | 'completed'
+  | 'cancelled';
+
+export type ApplicationScheduleMode = 'enforced' | 'legacy';
+export type AdminExceptionStatus = 'none' | 'pending' | 'approved' | 'rejected';
+export type EventSafetyDeclarationStatus =
+  | 'not_required'
+  | 'pending'
+  | 'accepted'
+  | 'flagged'
+  | 'approved';
+
 export interface IEventEligibilityCriteria {
   departments: string[];
   yearsOfStudy: string[];
@@ -48,6 +67,29 @@ export interface IEvent extends Document {
   completedAt?: Date | null;
   cancelledAt?: Date | null;
   cancellationReason?: string;
+  eventTimezone: string;
+  applicationOpenAt?: Date | null;
+  applicationCloseAt?: Date | null;
+  applicationScheduleMode: ApplicationScheduleMode;
+  recruitmentStatus: RecruitmentStatus;
+  requiresAdminException: boolean;
+  adminExceptionStatus: AdminExceptionStatus;
+  adminExceptionReason?: string;
+  adminExceptionDecisionNote?: string;
+  adminExceptionRequestedAt?: Date | null;
+  adminExceptionByUserId?: mongoose.Types.ObjectId | null;
+  adminExceptionAt?: Date | null;
+  extensionCount: number;
+  adminApprovedExtensionAllowance: number;
+  lastExtendedAt?: Date | null;
+  shortageReportedAt?: Date | null;
+  shortageResolvedAt?: Date | null;
+  isOutdoor: boolean;
+  safetyDeclarationStatus: EventSafetyDeclarationStatus;
+  safetyInstructions?: string;
+  eventCity?: string;
+  eventArea?: string;
+  eventPincode?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -213,6 +255,137 @@ const eventSchema = new Schema<IEvent>(
       trim: true,
       maxlength: 500,
     },
+    eventTimezone: {
+      type: String,
+      default: 'Asia/Kolkata',
+      trim: true,
+      maxlength: 64,
+    },
+    applicationOpenAt: {
+      type: Date,
+      default: null,
+      index: true,
+    },
+    applicationCloseAt: {
+      type: Date,
+      default: null,
+      index: true,
+    },
+    applicationScheduleMode: {
+      type: String,
+      enum: ['enforced', 'legacy'],
+      default: 'legacy',
+    },
+    recruitmentStatus: {
+      type: String,
+      enum: [
+        'scheduled',
+        'open',
+        'closed',
+        'overflow',
+        'underflow',
+        'extended',
+        'completed',
+        'cancelled',
+      ],
+      default: 'open',
+      index: true,
+    },
+    requiresAdminException: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    adminExceptionStatus: {
+      type: String,
+      enum: ['none', 'pending', 'approved', 'rejected'],
+      default: 'none',
+      index: true,
+    },
+    adminExceptionReason: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 600,
+    },
+    adminExceptionDecisionNote: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 600,
+    },
+    adminExceptionRequestedAt: {
+      type: Date,
+      default: null,
+    },
+    adminExceptionByUserId: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    adminExceptionAt: {
+      type: Date,
+      default: null,
+    },
+    extensionCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 20,
+    },
+    adminApprovedExtensionAllowance: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 20,
+    },
+    lastExtendedAt: {
+      type: Date,
+      default: null,
+    },
+    shortageReportedAt: {
+      type: Date,
+      default: null,
+    },
+    shortageResolvedAt: {
+      type: Date,
+      default: null,
+    },
+    isOutdoor: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    safetyDeclarationStatus: {
+      type: String,
+      enum: ['not_required', 'pending', 'accepted', 'flagged', 'approved'],
+      default: 'not_required',
+      index: true,
+    },
+    safetyInstructions: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 2500,
+    },
+    eventCity: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 80,
+    },
+    eventArea: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 120,
+    },
+    eventPincode: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 12,
+    },
   },
   {
     timestamps: true,
@@ -279,6 +452,8 @@ eventSchema.index({ngoUserId: 1, status: 1, startDate: -1});
 eventSchema.index({status: 1, category: 1, startDate: 1});
 eventSchema.index({status: 1, isRemote: 1, startDate: 1});
 eventSchema.index({status: 1, isRecruitingShortage: 1, registrationDeadline: 1});
+eventSchema.index({status: 1, recruitmentStatus: 1, applicationCloseAt: 1});
+eventSchema.index({adminExceptionStatus: 1, startDate: 1});
 
 export const Event: Model<IEvent> =
   mongoose.models.Event || mongoose.model<IEvent>('Event', eventSchema);

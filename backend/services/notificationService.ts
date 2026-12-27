@@ -773,3 +773,81 @@ export async function lookupUserEmailForDispatch(
   if (!user || !isValidRecipientEmail(user.email)) return null;
   return user.email.trim();
 }
+
+export async function notifyImportantVolunteeringUpdate(params: {
+  recipientUserId: mongoose.Types.ObjectId | string;
+  event?: Pick<IEvent, '_id' | 'title'> | null;
+  type?: NotificationType;
+  title: string;
+  message: string;
+  deepLink?: string;
+  dedupeKey: string;
+  now?: Date;
+}): Promise<void> {
+  const {
+    recipientUserId,
+    event,
+    type = 'event_update',
+    title,
+    message,
+    deepLink = '/',
+    dedupeKey,
+    now = new Date(),
+  } = params;
+
+  try {
+    const profile = await StudentProfile.findOne({userId: recipientUserId})
+      .select('fullName')
+      .lean()
+      .catch(() => null);
+    const recipientName = profile?.fullName || 'VOLUNTEERLY Member';
+    const frontendBase = (env.appUrl || '').replace(/\/+$/, '');
+    const actionUrl = frontendBase ? `${frontendBase}${deepLink.startsWith('/') ? deepLink : `/${deepLink}`}` : undefined;
+
+    const email = buildImportantVolunteeringUpdateEmail({
+      recipientName,
+      title,
+      message,
+      badgeText: type === 'safety' ? 'Safety Notice' : type === 'shortage' ? 'Recruitment Alert' : 'Volunteering Update',
+      actionUrl,
+    });
+
+    await enqueueNotification({
+      recipientUserId,
+      type,
+      category: 'transactional',
+      priority: 'important', // Safety, deadlines, capacity, and shortages always bypass promotional pause/quiet hours
+      title,
+      message,
+      relatedEntityId: event ? String(event._id) : undefined,
+      eventId: event?._id || null,
+      deepLink,
+      dedupeKey,
+      email: {...email, bypassDigest: true},
+      now,
+    });
+  } catch {
+    // Non-blocking
+  }
+}
+
+export async function notifyOutdoorSafetyInstructions(params: {
+  recipientUserId: mongoose.Types.ObjectId | string;
+  event: Pick<IEvent, '_id' | 'title' | 'safetyInstructions'>;
+  now?: Date;
+}): Promise<void> {
+  const summary =
+    params.event.safetyInstructions?.trim() ||
+    'Please review and acknowledge the outdoor event safety guidelines in your Student Portal before participating.';
+  await notifyImportantVolunteeringUpdate({
+    recipientUserId: params.recipientUserId,
+    event: params.event,
+    type: 'safety',
+    title: `Safety Instructions Required: ${params.event.title}`,
+    message: `Before participating in '${params.event.title}', please review and acknowledge the event safety instructions: ${summary.slice(0, 600)}`,
+    deepLink: `/student?event=${String(params.event._id)}`,
+    dedupeKey: `safety-instr:${String(params.event._id)}:${String(params.recipientUserId)}`,
+    now: params.now,
+  });
+}
+

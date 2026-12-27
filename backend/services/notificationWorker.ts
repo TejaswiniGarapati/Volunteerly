@@ -14,6 +14,7 @@ import {
   mailerGateway,
   sanitizeMailerError,
 } from './notificationService.ts';
+import {runRecruitmentAutomationSweep} from './recruitmentService.ts';
 
 export const DEFAULT_BATCH_SIZE = 10;
 export const DEFAULT_MIN_SEND_DELAY_MS = 150;
@@ -472,6 +473,7 @@ export function startNotificationWorker(options: {
     Promise.all([
       generatePendingDigests({frequency: 'daily'}),
       generatePendingDigests({frequency: 'weekly'}),
+      runRecruitmentAutomationSweep(),
     ])
       .catch(() => undefined)
       .finally(() => {

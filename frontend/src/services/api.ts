@@ -1375,11 +1375,18 @@ export interface NgoEventPayload {
   endDate: string;
   registrationDeadline: string;
   maxVolunteers: number;
+  minVolunteers?: number;
   creditAwardMode: CreditAwardMode;
   creditsOffered: number;
   maxCreditsPerEvent: number;
   requiredSkills: string[];
   status?: 'draft' | 'published';
+  isOutdoor?: boolean;
+  eventTimezone?: string;
+  eventCity?: string;
+  eventArea?: string;
+  eventPincode?: string;
+  applicationScheduleMode?: 'legacy' | 'enforced';
 }
 
 export async function fetchNgoEventsApi(
@@ -2301,6 +2308,10 @@ export interface StudentPreferencesDto {
   skills: string[];
   qualifications: string[];
   preferredLocations: string[];
+  homeCity?: string;
+  homeArea?: string;
+  homePincode?: string;
+  maxTravelDistanceKm?: number | null;
   preferredDays: string[];
   preferredTimings: string[];
   volunteeringMode: VolunteeringMode;
@@ -2472,6 +2483,10 @@ export async function updateStudentPreferencesApi(
     skills: string[];
     qualifications: string[];
     preferredLocations: string[];
+    homeCity?: string;
+    homeArea?: string;
+    homePincode?: string;
+    maxTravelDistanceKm?: number | null;
     preferredDays: string[];
     preferredTimings: string[];
     volunteeringMode: VolunteeringMode;
@@ -3885,6 +3900,415 @@ export async function downloadAdminPlatformImpactReportApi(
     `volunteerly-platform-impact.${format}`
   );
 }
+
+// ============================================================================
+// RECRUITMENT SCHEDULING, SELECTION SCORING, SAFETY & OVERSIGHT
+// ============================================================================
+
+export interface StudentEventRecruitmentDto {
+  eventId: string;
+  eventTimezone: string;
+  applicationScheduleMode: 'enforced' | 'legacy';
+  applicationOpenAt: string;
+  applicationCloseAt: string;
+  windowDays: number;
+  msUntilOpen: number;
+  msUntilClose: number;
+  recruitmentStatus: string;
+  minVolunteers: number | null;
+  maxVolunteers: number;
+  registeredCount: number;
+  extensionCount: number;
+  distance: {
+    distanceKm: number | null;
+    proximityLabel: string;
+    withinPreferredDistance: boolean | null;
+    source: string;
+  };
+  isOutdoor: boolean;
+  safetyInstructions: string;
+  safetyPolicyVersion: string;
+  safetyAcknowledged: boolean;
+  safetyAcknowledgedAt: string | null;
+  myRegistration: {
+    id: string;
+    status: string;
+    waitlistPosition: number | null;
+    rejectionReason: string;
+  } | null;
+}
+
+export async function fetchStudentEventRecruitmentApi(
+  token: string | null,
+  eventId: string
+): Promise<{success: boolean; recruitment: StudentEventRecruitmentDto}> {
+  const res = await apiFetch(
+    `/api/student/events/${encodeURIComponent(eventId)}/recruitment`,
+    {headers: authHeaders(token), credentials: 'include'}
+  );
+  return parseApiResponse(res);
+}
+
+export async function acknowledgeStudentEventSafetyApi(
+  token: string | null,
+  eventId: string,
+  accepted: boolean
+): Promise<{success: boolean; message: string}> {
+  const res = await apiFetch(
+    `/api/student/events/${encodeURIComponent(eventId)}/safety-acknowledge`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify({accepted}),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export interface NgoSelectionCandidateDto {
+  registrationId: string;
+  studentName: string;
+  institution: string;
+  department: string;
+  yearOfStudy: string;
+  status: string;
+  waitlistPosition: number | null;
+  registeredAt: string;
+  selectionScore: number | null;
+  selectionBreakdown: {
+    skillsQualifications: number;
+    volunteeringExperience: number;
+    distance: number;
+    availability: number;
+    reliability: number;
+  } | null;
+  selectionReasons: string[];
+  estimatedDistanceKm: number | null;
+  withinMaxTravelNote: boolean | null;
+  safetyAcknowledged: boolean;
+  rejectionReason: string;
+}
+
+export interface NgoSelectionBoardDto {
+  success: boolean;
+  event: {
+    id: string;
+    title: string;
+    eventTimezone: string;
+    applicationScheduleMode: string;
+    applicationOpenAt: string | null;
+    applicationCloseAt: string;
+    registrationDeadline: string;
+    startDate: string;
+    minVolunteers: number | null;
+    maxVolunteers: number;
+    registeredCount: number;
+    recruitmentStatus: string;
+    isOverflow: boolean;
+    extensionCount: number;
+    adminApprovedExtensionAllowance: number;
+    requiresAdminException: boolean;
+    adminExceptionStatus: string;
+    isOutdoor: boolean;
+    safetyDeclarationStatus: string;
+  };
+  shortage: {
+    minVolunteers: number | null;
+    maxVolunteers: number;
+    approvedCount: number;
+    pendingCount: number;
+    waitlistedCount: number;
+    eligibleCount: number;
+    hasShortage: boolean;
+    shortageCount: number;
+    extensionCount: number;
+    adminApprovedExtensionAllowance: number;
+    canSelfExtendTwoDays: boolean;
+    recruitmentStatus: string;
+  };
+  candidates: NgoSelectionCandidateDto[];
+}
+
+export async function fetchNgoSelectionBoardApi(
+  token: string | null,
+  eventId: string,
+  refresh = false
+): Promise<NgoSelectionBoardDto> {
+  const q = refresh ? '?refresh=true' : '';
+  const res = await apiFetch(
+    `/api/ngo/events/${encodeURIComponent(eventId)}/selection-board${q}`,
+    {headers: authHeaders(token), credentials: 'include'}
+  );
+  return parseApiResponse(res);
+}
+
+export async function recalculateNgoSelectionScoresApi(
+  token: string | null,
+  eventId: string
+): Promise<{success: boolean; message: string; scoredCount: number}> {
+  const res = await apiFetch(
+    `/api/ngo/events/${encodeURIComponent(eventId)}/selection-scores/recalculate`,
+    {method: 'POST', credentials: 'include', headers: authHeaders(token)}
+  );
+  return parseApiResponse(res);
+}
+
+export async function waitlistNgoRegistrationApi(
+  token: string | null,
+  registrationId: string,
+  reason?: string
+): Promise<{success: boolean; message: string}> {
+  const res = await apiFetch(
+    `/api/ngo/registrations/${encodeURIComponent(registrationId)}/waitlist`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify({reason: reason || ''}),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function extendNgoEventTwoDaysApi(
+  token: string | null,
+  eventId: string,
+  reason?: string
+): Promise<{success: boolean; message: string; targetedInvitationsSent: number}> {
+  const res = await apiFetch(
+    `/api/ngo/events/${encodeURIComponent(eventId)}/extend-two-days`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify({reason: reason || ''}),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function requestNgoScheduleExceptionApi(
+  token: string | null,
+  eventId: string,
+  reason: string
+): Promise<{success: boolean; message: string}> {
+  const res = await apiFetch(
+    `/api/ngo/events/${encodeURIComponent(eventId)}/request-exception`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify({reason}),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export interface OutdoorSafetyDeclarationDto {
+  _id?: string;
+  policyVersion: string;
+  disclaimerText?: string;
+  disclaimerAcknowledged: boolean;
+  safetyInstructions: string;
+  supportingDocumentUrls: string[];
+  acceptedAt?: string;
+  adminReviewStatus?: string;
+  adminReviewNote?: string;
+  declarationResponses: {
+    safeVenueAndPermissions: boolean;
+    safeVenueNotes?: string;
+    riskAssessmentAndWeather: boolean;
+    riskAssessmentNotes?: string;
+    volunteerSupervision: boolean;
+    supervisionNotes?: string;
+    firstAidAndEmergency: boolean;
+    firstAidNotes?: string;
+    emergencyContactName: string;
+    emergencyContactPhone: string;
+    emergencyContactRole?: string;
+    transportationProvided: boolean;
+    transportationSafety: boolean;
+    transportationNotes?: string;
+    attendanceAndSafeDeparture: boolean;
+    departureNotes?: string;
+    incidentReportingAndEscalation: boolean;
+    incidentNotes?: string;
+    volunteerReleaseProcedures: boolean;
+    releaseNotes?: string;
+  };
+  history?: Array<{policyVersion: string; acceptedAt: string; summary: string}>;
+}
+
+export async function fetchNgoSafetyDeclarationApi(
+  token: string | null,
+  eventId: string
+): Promise<{
+  success: boolean;
+  policyVersion: string;
+  disclaimerText: string;
+  isOutdoor: boolean;
+  safetyDeclarationStatus: string;
+  studentAcknowledgementsCount: number;
+  declaration: OutdoorSafetyDeclarationDto | null;
+}> {
+  const res = await apiFetch(
+    `/api/ngo/events/${encodeURIComponent(eventId)}/safety-declaration`,
+    {headers: authHeaders(token), credentials: 'include'}
+  );
+  return parseApiResponse(res);
+}
+
+export async function submitNgoSafetyDeclarationApi(
+  token: string | null,
+  eventId: string,
+  payload: {
+    disclaimerAcknowledged: boolean;
+    safetyInstructions: string;
+    supportingDocumentUrls: string[];
+    declarationResponses: OutdoorSafetyDeclarationDto['declarationResponses'];
+  }
+): Promise<{success: boolean; message: string; declaration: OutdoorSafetyDeclarationDto}> {
+  const res = await apiFetch(
+    `/api/ngo/events/${encodeURIComponent(eventId)}/safety-declaration`,
+    {
+      method: 'PUT',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify(payload),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export interface AdminRecruitmentOversightDto {
+  pendingExceptions: Array<{
+    id: string;
+    title: string;
+    ngoName: string;
+    startDate: string;
+    adminExceptionReason: string;
+  }>;
+  shortages: Array<{
+    id: string;
+    title: string;
+    ngoName: string;
+    registeredCount: number;
+    minVolunteers: number | null;
+    maxVolunteers: number;
+    extensionCount: number;
+    adminApprovedExtensionAllowance: number;
+    recruitmentStatus: string;
+  }>;
+  extendedEvents: Array<{
+    id: string;
+    title: string;
+    ngoName: string;
+    extensionCount: number;
+    registrationDeadline: string;
+  }>;
+  monitoredEvents: Array<{
+    id: string;
+    title: string;
+    ngoName: string;
+    status: string;
+    eventTimezone: string;
+    applicationOpenAt: string | null;
+    applicationCloseAt: string;
+    registeredCount: number;
+    minVolunteers: number | null;
+    maxVolunteers: number;
+    recruitmentStatus: string;
+    isOutdoor: boolean;
+    safetyDeclarationStatus: string;
+  }>;
+  safetyDeclarations: Array<{
+    id: string;
+    eventId: string;
+    eventTitle: string;
+    ngoName: string;
+    policyVersion: string;
+    acceptedAt: string;
+    adminReviewStatus: string;
+    adminReviewNote: string;
+    emergencyContactName: string;
+    emergencyContactPhone: string;
+    transportationProvided: boolean;
+    supportingDocumentUrls: string[];
+  }>;
+  selectionAudits: Array<{
+    id: string;
+    action: string;
+    actorRole: string;
+    details: Record<string, unknown>;
+    createdAt: string;
+  }>;
+}
+
+export async function fetchAdminRecruitmentOversightApi(
+  token: string | null
+): Promise<{success: boolean; oversight: AdminRecruitmentOversightDto}> {
+  const res = await apiFetch('/api/admin/recruitment-oversight', {
+    headers: authHeaders(token),
+    credentials: 'include',
+  });
+  return parseApiResponse(res);
+}
+
+export async function decideAdminScheduleExceptionApi(
+  token: string | null,
+  eventId: string,
+  decision: 'approved' | 'rejected',
+  note: string
+): Promise<{success: boolean; message: string}> {
+  const res = await apiFetch(
+    `/api/admin/events/${encodeURIComponent(eventId)}/schedule-exception`,
+    {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify({decision, note}),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function authorizeAdminExtraExtensionApi(
+  token: string | null,
+  eventId: string,
+  applyImmediately = true,
+  note = ''
+): Promise<{success: boolean; message: string}> {
+  const res = await apiFetch(
+    `/api/admin/events/${encodeURIComponent(eventId)}/authorize-extension`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify({applyImmediately, note}),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function reviewAdminSafetyDeclarationApi(
+  token: string | null,
+  declarationId: string,
+  status: 'approved' | 'flagged',
+  note: string
+): Promise<{success: boolean; message: string}> {
+  const res = await apiFetch(
+    `/api/admin/safety-declarations/${encodeURIComponent(declarationId)}/review`,
+    {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify({status, note}),
+    }
+  );
+  return parseApiResponse(res);
+}
+
 
 
 
