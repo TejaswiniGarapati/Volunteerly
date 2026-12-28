@@ -5,6 +5,8 @@ export type QrCheckInStatus = 'checked_in' | 'checked_out' | 'confirmed';
 export interface IQrCheckIn extends Document {
   eventId: mongoose.Types.ObjectId;
   studentUserId: mongoose.Types.ObjectId;
+  eventDayKey?: string;
+  eventDayNumber?: number;
   checkInSessionId: mongoose.Types.ObjectId;
   checkInAt: Date;
   checkOutSessionId?: mongoose.Types.ObjectId | null;
@@ -31,6 +33,17 @@ const qrCheckInSchema = new Schema<IQrCheckIn>(
       ref: 'User',
       required: true,
       index: true,
+    },
+    eventDayKey: {
+      type: String,
+      trim: true,
+      default: '',
+      index: true,
+    },
+    eventDayNumber: {
+      type: Number,
+      default: 1,
+      min: 1,
     },
     checkInSessionId: {
       type: Schema.Types.ObjectId,
@@ -80,7 +93,8 @@ const qrCheckInSchema = new Schema<IQrCheckIn>(
   {timestamps: true}
 );
 
-qrCheckInSchema.index({eventId: 1, studentUserId: 1}, {unique: true});
+qrCheckInSchema.index({eventId: 1, studentUserId: 1, eventDayKey: 1}, {unique: true});
+qrCheckInSchema.index({eventId: 1, eventDayKey: 1, status: 1});
 
 export const QrCheckIn =
   (mongoose.models.QrCheckIn as mongoose.Model<IQrCheckIn>) ||

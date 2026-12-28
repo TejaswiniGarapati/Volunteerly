@@ -1392,16 +1392,30 @@ test('Outdoor event safety declaration blocks publish, validates transport & dis
       status: 'approved',
       registeredAt: new Date(),
     });
-    const qrSession = await generateEventQrSession({
+    // QR generation before the event day must be rejected server-side
+    const qrTooEarly = await generateEventQrSession({
       eventId,
       ngoUserId: fx.ids.ngoId,
       purpose: 'check_in',
       ttlMinutes: 60,
     });
+    assert.equal(qrTooEarly.ok, false);
+    assert.equal(qrTooEarly.status, 400);
+    assert.equal(qrTooEarly.errorCode, 'QR_BEFORE_EVENT_DAY');
+
+    // On the actual event day, generation succeeds and outdoor safety ack gates scan
+    const qrSession = await generateEventQrSession({
+      eventId,
+      ngoUserId: fx.ids.ngoId,
+      purpose: 'check_in',
+      ttlMinutes: 60,
+      now: start,
+    });
     assert.equal(qrSession.ok, true);
     const qrBlocked = await processStudentQrScan({
       token: qrSession.session.token,
       studentUserId: fx.ids.studentAId,
+      now: start,
     });
     assert.equal(qrBlocked.ok, false);
     assert.equal(qrBlocked.status, 403);
@@ -1414,10 +1428,11 @@ test('Outdoor event safety declaration blocks publish, validates transport & dis
     });
     assert.equal(ackRes.status, 200);
 
-    // QR check-in now succeeds
+    // QR check-in now succeeds on the event day
     const qrOk = await processStudentQrScan({
       token: qrSession.session.token,
       studentUserId: fx.ids.studentAId,
+      now: start,
     });
     assert.equal(qrOk.ok, true);
 

@@ -183,6 +183,19 @@ export function StudentPortal({
   );
   const [acceptingOfferId, setAcceptingOfferId] = useState<string | null>(null);
   const [feedbackTarget, setFeedbackTarget] = useState<{eventId: string; title: string} | null>(null);
+  const [initialQrCode] = useState<string>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('qr')?.trim() || '';
+    } catch {
+      return '';
+    }
+  });
+
+  useEffect(() => {
+    if (initialQrCode) {
+      setSection('qr');
+    }
+  }, [initialQrCode]);
 
   const [banner, setBanner] = useState<{
     type: 'success' | 'error';
@@ -1952,7 +1965,9 @@ export function StudentPortal({
         {section === 'portfolio' && <StudentPortfolioSection token={token} />}
 
         {/* QR ATTENDANCE CHECK-IN */}
-        {section === 'qr' && <StudentQrCheckInSection token={token} />}
+        {section === 'qr' && (
+          <StudentQrCheckInSection token={token} initialQrCode={initialQrCode || undefined} />
+        )}
 
         {/* MY CERTIFICATES */}
         {section === 'certificates' && (

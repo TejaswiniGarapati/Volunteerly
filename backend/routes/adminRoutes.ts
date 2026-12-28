@@ -24,6 +24,7 @@ import {
 import {
   exportAdminPlatformImpactReport,
   getAdminPlatformAnalytics,
+  getAdminQrOversightController,
   listAdminFeedback,
   listAdminImpactReports,
   moderateAdminFeedback,
@@ -172,6 +173,7 @@ export function createAdminRouter(options?: {
     '/safety-declarations/:declarationId/review',
     asyncHandler(reviewAdminOutdoorSafetyDeclaration)
   );
+  adminRouter.get('/qr-oversight', asyncHandler(getAdminQrOversightController));
 
   return adminRouter;
 }

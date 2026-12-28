@@ -1,16 +1,18 @@
 import React, {useCallback, useEffect, useState} from 'react';
-import {Download, RefreshCw, ShieldAlert, ShieldCheck} from 'lucide-react';
+import {Download, QrCode, RefreshCw, ShieldAlert, ShieldCheck} from 'lucide-react';
 import {
   downloadAdminPlatformImpactReportApi,
   fetchAdminFeedbackApi,
   fetchAdminImpactReportsApi,
   fetchAdminPlatformAnalyticsApi,
+  fetchAdminQrOversightApi,
   moderateAdminFeedbackApi,
   triggerCertificateBlobDownload,
   verifyAdminImpactReportApi,
   type AdminFeedbackItemDto,
   type AdminImpactReportItemDto,
   type AdminPlatformAnalyticsDto,
+  type AdminQrOversightResponse,
 } from '../services/api';
 import {HorizontalBarChart, KpiCard, MiniColumnTrendChart} from './AnalyticsCharts';
 
@@ -313,6 +315,201 @@ export function AdminAnalyticsModerationPanel({token}: {token: string | null}) {
           </div>
         )}
       </div>
+    </section>
+  );
+}
+
+export function AdminQrOversightPanel({token}: {token: string | null}) {
+  const [data, setData] = useState<AdminQrOversightResponse | null>(null);
+  const [dayKey, setDayKey] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetchAdminQrOversightApi(token, {
+        dayKey: dayKey.trim() || undefined,
+        limit: 50,
+      });
+      setData(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load QR oversight records.');
+    } finally {
+      setLoading(false);
+    }
+  }, [token, dayKey]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  return (
+    <section className="bg-surface border border-border-subtle rounded-xl p-6 space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="text-base font-semibold text-ink-primary flex items-center gap-2">
+            <QrCode className="w-4 h-4 text-sage" />
+            Event-Day QR Attendance Oversight
+          </h3>
+          <p className="text-xs text-ink-secondary">
+            Read-only audit of NGO-issued QR sessions, revocations, daily volunteer scans, and immutable QR logs.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <input
+            type="date"
+            value={dayKey}
+            onChange={(e) => setDayKey(e.target.value)}
+            aria-label="Filter QR oversight by event day"
+            className="rounded-lg border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs"
+          />
+          {dayKey && (
+            <button
+              type="button"
+              onClick={() => setDayKey('')}
+              className="text-xs text-sage hover:underline cursor-pointer"
+            >
+              Clear
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-border-subtle bg-canvas hover:bg-surface-muted cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div role="alert" className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-xs text-[#991B1B]">
+          {error}
+        </div>
+      )}
+
+      {data && (
+        <>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+            <div className="rounded-lg border border-border-subtle bg-canvas p-3">
+              <div className="text-ink-secondary">QR Sessions</div>
+              <div className="text-lg font-semibold text-ink-primary tabular-nums">{data.summary.totalSessions}</div>
+            </div>
+            <div className="rounded-lg border border-border-subtle bg-canvas p-3">
+              <div className="text-ink-secondary">Active</div>
+              <div className="text-lg font-semibold text-[#166534] tabular-nums">{data.summary.activeSessions}</div>
+            </div>
+            <div className="rounded-lg border border-border-subtle bg-canvas p-3">
+              <div className="text-ink-secondary">Revoked</div>
+              <div className="text-lg font-semibold text-[#991B1B] tabular-nums">{data.summary.revokedSessions}</div>
+            </div>
+            <div className="rounded-lg border border-border-subtle bg-canvas p-3">
+              <div className="text-ink-secondary">Daily Scans</div>
+              <div className="text-lg font-semibold text-ink-primary tabular-nums">{data.summary.totalCheckIns}</div>
+            </div>
+            <div className="rounded-lg border border-border-subtle bg-canvas p-3">
+              <div className="text-ink-secondary">Confirmed</div>
+              <div className="text-lg font-semibold text-sage tabular-nums">{data.summary.confirmedCheckIns}</div>
+            </div>
+            <div className="rounded-lg border border-border-subtle bg-canvas p-3">
+              <div className="text-ink-secondary">Audit Entries</div>
+              <div className="text-lg font-semibold text-ink-primary tabular-nums">{data.summary.totalAuditEntries}</div>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <h4 className="text-xs font-semibold uppercase text-ink-secondary">
+              Recent QR Sessions ({data.sessions.length})
+            </h4>
+            {data.sessions.length === 0 ? (
+              <p className="text-xs text-ink-secondary">No QR sessions recorded for this filter.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead>
+                    <tr className="border-b border-border-subtle text-ink-secondary">
+                      <th className="py-2 pr-3">Event / NGO</th>
+                      <th className="py-2 pr-3">Event Day</th>
+                      <th className="py-2 pr-3">Purpose</th>
+                      <th className="py-2 pr-3">Issued By</th>
+                      <th className="py-2 pr-3">Scans</th>
+                      <th className="py-2">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.sessions.map((s) => (
+                      <tr key={s.id} className="border-b border-border-subtle/60">
+                        <td className="py-2 pr-3">
+                          <div className="font-medium text-ink-primary">{s.eventTitle}</div>
+                          <div className="text-[10px] text-ink-secondary">{s.organizationName}</div>
+                        </td>
+                        <td className="py-2 pr-3 tabular-nums whitespace-nowrap">
+                          Day {s.eventDayNumber} · {s.eventDayKey}
+                        </td>
+                        <td className="py-2 pr-3 uppercase text-[10px] font-semibold">
+                          {s.purpose.replace('_', ' ')}
+                        </td>
+                        <td className="py-2 pr-3 text-ink-secondary">
+                          {s.issuedByEmail || '—'}
+                          {s.revocationReason ? (
+                            <div className="text-[10px] text-[#991B1B]">
+                              Revoked: {s.revocationReason}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td className="py-2 pr-3 tabular-nums">{s.usedCount}</td>
+                        <td className="py-2 uppercase text-[10px] font-semibold">{s.status}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <h4 className="text-xs font-semibold uppercase text-ink-secondary">
+              Daily Volunteer Attendance ({data.checkIns.length})
+            </h4>
+            {data.checkIns.length === 0 ? (
+              <p className="text-xs text-ink-secondary">No QR check-ins recorded for this filter.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead>
+                    <tr className="border-b border-border-subtle text-ink-secondary">
+                      <th className="py-2 pr-3">Volunteer</th>
+                      <th className="py-2 pr-3">Event</th>
+                      <th className="py-2 pr-3">Event Day</th>
+                      <th className="py-2 pr-3">Hours</th>
+                      <th className="py-2">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.checkIns.map((c) => (
+                      <tr key={c.id} className="border-b border-border-subtle/60">
+                        <td className="py-2 pr-3">
+                          <div className="font-medium text-ink-primary">{c.studentName}</div>
+                          <div className="text-[10px] text-ink-secondary">{c.studentEmail}</div>
+                        </td>
+                        <td className="py-2 pr-3">{c.eventTitle}</td>
+                        <td className="py-2 pr-3 tabular-nums whitespace-nowrap">
+                          Day {c.eventDayNumber} · {c.eventDayKey}
+                        </td>
+                        <td className="py-2 pr-3 tabular-nums">{c.calculatedHours}h</td>
+                        <td className="py-2 uppercase text-[10px] font-semibold">{c.status.replace('_', ' ')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </>
+      )}
     </section>
   );
 }

@@ -3,6 +3,17 @@ import mongoose, {Schema, type Document, type Model} from 'mongoose';
 export type AttendanceStatus = 'present' | 'absent' | 'excused';
 export type AttendanceVerificationStatus = 'marked' | 'verified';
 
+export interface IAttendanceDailyRecord {
+  eventDayKey: string;
+  eventDayNumber: number;
+  hoursServed: number;
+  status: AttendanceStatus;
+  checkInAt?: Date | null;
+  checkOutAt?: Date | null;
+  qrSessionId?: mongoose.Types.ObjectId | null;
+  verifiedAt?: Date | null;
+}
+
 export interface IAttendance extends Document {
   eventId: mongoose.Types.ObjectId;
   studentUserId: mongoose.Types.ObjectId;
@@ -19,9 +30,30 @@ export interface IAttendance extends Document {
   checkInAt?: Date | null;
   checkOutAt?: Date | null;
   qrSessionId?: mongoose.Types.ObjectId | null;
+  dailyRecords?: IAttendanceDailyRecord[];
+  attendedDaysCount?: number;
+  lastEventDayKey?: string;
   createdAt: Date;
   updatedAt: Date;
 }
+
+const attendanceDailyRecordSchema = new Schema<IAttendanceDailyRecord>(
+  {
+    eventDayKey: {type: String, required: true, trim: true},
+    eventDayNumber: {type: Number, required: true, min: 1},
+    hoursServed: {type: Number, required: true, min: 0, max: 24, default: 0},
+    status: {
+      type: String,
+      enum: ['present', 'absent', 'excused'],
+      default: 'present',
+    },
+    checkInAt: {type: Date, default: null},
+    checkOutAt: {type: Date, default: null},
+    qrSessionId: {type: Schema.Types.ObjectId, ref: 'EventQrSession', default: null},
+    verifiedAt: {type: Date, default: null},
+  },
+  {_id: false}
+);
 
 const attendanceSchema = new Schema<IAttendance>(
   {
@@ -102,6 +134,20 @@ const attendanceSchema = new Schema<IAttendance>(
       type: Schema.Types.ObjectId,
       ref: 'EventQrSession',
       default: null,
+    },
+    dailyRecords: {
+      type: [attendanceDailyRecordSchema],
+      default: [],
+    },
+    attendedDaysCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    lastEventDayKey: {
+      type: String,
+      trim: true,
+      default: '',
     },
   },
   {

@@ -1,7 +1,10 @@
 import {useCallback, useEffect, useState, type FormEvent} from 'react';
 import {Eye, FileText, RefreshCw, ShieldCheck, X} from 'lucide-react';
 import {useAuth} from '../context/AuthContext';
-import {AdminAnalyticsModerationPanel} from './AdminAnalyticsModerationPanel';
+import {
+  AdminAnalyticsModerationPanel,
+  AdminQrOversightPanel,
+} from './AdminAnalyticsModerationPanel';
 import {AdminEngagementMonitoringPanel} from './AdminEngagementMonitoringPanel';
 import {AdminRecruitmentOversightPanel} from './RecruitmentSafetyPanels';
 import {McaDatasetImportPanel} from './McaDatasetImportPanel';
@@ -1782,6 +1785,9 @@ export function AdminVerificationDashboard() {
 
       {/* Admin-only Recruitment Timeline, Extension & Outdoor Safety Oversight */}
       <AdminRecruitmentOversightPanel token={token} />
+
+      {/* Admin-only Event-Day QR Attendance Oversight */}
+      <AdminQrOversightPanel token={token} />
 
       {/* Audit Log Section */}
       <section className="bg-surface border border-border-subtle rounded-xl p-6 space-y-4">

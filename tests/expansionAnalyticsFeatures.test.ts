@@ -578,8 +578,9 @@ function setupWorld() {
       category: 'Environment',
       location: 'City Park Gate 2',
       isRemote: false,
-      startDate: new Date(now + 24 * 3600_000),
-      endDate: new Date(now + 28 * 3600_000),
+      startDate: new Date(now),
+      endDate: new Date(now + 2 * 3600_000),
+      eventTimezone: 'Asia/Kolkata',
       status: 'published',
       maxVolunteers: 20,
       registeredCount: 1,
@@ -692,7 +693,7 @@ test('QR Attendance lifecycle: signed token, check-in, duplicate guard, check-ou
     assert.equal(genIn.status, 201);
     const inSession = genIn.data.session as Record<string, unknown>;
     const inToken = String(inSession.token || '');
-    assert.ok(inToken.startsWith('VQ1.'));
+    assert.ok(inToken.startsWith('VQ2.'));
     const inSessionId = String(inSession.id);
 
     // Cross-NGO cannot revoke session

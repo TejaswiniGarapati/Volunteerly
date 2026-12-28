@@ -14,11 +14,13 @@ import {
   triggerCertificateBlobDownload,
   upsertNgoImpactReportApi,
   type EventDto,
+  type EventQrDaySummaryDto,
   type ImpactReportDto,
   type MeasurableOutcomeDto,
   type NgoAnalyticsDto,
   type NgoEventFeedbackResponse,
   type NgoQrCheckInItemDto,
+  type NgoQrOverviewResponse,
   type QrSessionItemDto,
 } from '../services/api';
 import {
@@ -247,6 +249,20 @@ export function NgoAnalyticsSection({
   );
 }
 
+function qrStatusLabel(status: string): string {
+  if (status === 'active') return 'Active';
+  if (status === 'revoked') return 'Revoked';
+  if (status === 'expired') return 'Expired';
+  return 'Not Issued';
+}
+
+function qrStatusClass(status: string): string {
+  if (status === 'active') return 'text-[#166534] bg-[#F0FDF4] border-[#BBF7D0]';
+  if (status === 'revoked') return 'text-[#991B1B] bg-[#FEF2F2] border-[#FECACA]';
+  if (status === 'expired') return 'text-[#92400E] bg-[#FEFCE8] border-[#FDE68A]';
+  return 'text-ink-secondary bg-surface border-border-subtle';
+}
+
 export function NgoQrAttendanceSection({
   token,
   eventId,
@@ -254,29 +270,47 @@ export function NgoQrAttendanceSection({
   token: string | null;
   eventId: string;
 }) {
+  const [overview, setOverview] = useState<NgoQrOverviewResponse | null>(null);
+  const [days, setDays] = useState<EventQrDaySummaryDto[]>([]);
   const [sessions, setSessions] = useState<QrSessionItemDto[]>([]);
   const [checkIns, setCheckIns] = useState<NgoQrCheckInItemDto[]>([]);
+  const [selectedDayFilter, setSelectedDayFilter] = useState<string>('');
   const [activeToken, setActiveToken] = useState<string | null>(null);
   const [activePurpose, setActivePurpose] = useState<'check_in' | 'check_out' | null>(null);
+  const [activeDayLabel, setActiveDayLabel] = useState<string>('');
+  const [activeExpiresAt, setActiveExpiresAt] = useState<string | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [ttlMinutes, setTtlMinutes] = useState(120);
+  const [revokeTargetId, setRevokeTargetId] = useState<string | null>(null);
+  const [revokeReason, setRevokeReason] = useState('');
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [copied, setCopied] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [copied, setCopied] = useState<'code' | 'link' | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fetchNgoQrSessionsApi(token, eventId);
-      setSessions(res.sessions);
-      setCheckIns(res.checkIns);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load QR sessions.');
-    } finally {
-      setLoading(false);
-    }
-  }, [token, eventId]);
+  const load = useCallback(
+    async (dayFilter?: string) => {
+      setLoading(true);
+      try {
+        const activeFilter = dayFilter !== undefined ? dayFilter : selectedDayFilter;
+        const res = await fetchNgoQrSessionsApi(
+          token,
+          eventId,
+          activeFilter || undefined
+        );
+        setOverview(res);
+        setDays(res.days || []);
+        setSessions(res.sessions || []);
+        setCheckIns(res.checkIns || []);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to load QR sessions.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [token, eventId, selectedDayFilter]
+  );
 
   useEffect(() => {
     void load();
@@ -285,24 +319,35 @@ export function NgoQrAttendanceSection({
   async function handleGenerate(purpose: 'check_in' | 'check_out') {
     setError(null);
     setMessage(null);
+    setGenerating(true);
     try {
       const res = await createNgoQrSessionApi(token, eventId, {purpose, ttlMinutes});
+      const shareUrl = `${window.location.origin}/?qr=${encodeURIComponent(res.session.token)}`;
       setActiveToken(res.session.token);
       setActivePurpose(purpose);
-      const url = await QRCode.toDataURL(res.session.token, {width: 240, margin: 2});
+      setActiveDayLabel(
+        `Day ${res.session.eventDayNumber} of ${res.session.totalDays} · ${res.session.eventDayKey}`
+      );
+      setActiveExpiresAt(res.session.expiresAt);
+      const url = await QRCode.toDataURL(shareUrl, {width: 240, margin: 2});
       setQrDataUrl(url);
       setMessage(res.message);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not generate QR code.');
+    } finally {
+      setGenerating(false);
     }
   }
 
-  async function handleRevoke(sessionId: string) {
+  async function handleRevokeSubmit(sessionId: string) {
     setError(null);
+    setMessage(null);
     try {
-      await revokeNgoQrSessionApi(token, sessionId);
-      setMessage('QR session revoked.');
+      await revokeNgoQrSessionApi(token, sessionId, revokeReason.trim() || undefined);
+      setMessage('QR session revoked and logged.');
+      setRevokeTargetId(null);
+      setRevokeReason('');
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not revoke session.');
@@ -320,90 +365,273 @@ export function NgoQrAttendanceSection({
     }
   }
 
+  const canGenerateToday = Boolean(overview?.eligibility?.canGenerateToday);
+  const mobileScanLink = activeToken
+    ? `${window.location.origin}/?qr=${encodeURIComponent(activeToken)}`
+    : '';
+
   return (
     <div className="space-y-5">
       <div className="bg-surface border border-border-subtle rounded-xl p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <QrCode className="w-4 h-4 text-sage" />
-            <h4 className="text-sm font-semibold text-ink-primary">Event QR Check-In / Check-Out</h4>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <QrCode className="w-4 h-4 text-sage" />
+              <h4 className="text-sm font-semibold text-ink-primary">
+                Event-Day QR Check-In / Check-Out
+              </h4>
+            </div>
+            {overview?.event && (
+              <p className="text-xs text-ink-secondary">
+                {overview.event.totalDays} day{overview.event.totalDays === 1 ? '' : 's'} ·{' '}
+                {overview.event.eventTimezone} · Today: <strong className="text-ink-primary">{overview.event.todayKey}</strong>
+                {overview.event.currentDayNumber
+                  ? ` (Day ${overview.event.currentDayNumber} of ${overview.event.totalDays})`
+                  : ''}
+              </p>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={ttlMinutes}
               onChange={(e) => setTtlMinutes(Number(e.target.value))}
-              className="rounded-lg border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs"
+              disabled={!canGenerateToday || generating}
+              className="rounded-lg border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs disabled:opacity-50"
             >
               <option value={30}>Valid 30 min</option>
               <option value={60}>Valid 1 hour</option>
               <option value={120}>Valid 2 hours</option>
               <option value={240}>Valid 4 hours</option>
+              <option value={480}>Valid 8 hours (max end of day)</option>
             </select>
             <button
               type="button"
+              disabled={!canGenerateToday || generating}
               onClick={() => void handleGenerate('check_in')}
-              className="px-3 py-1.5 text-xs font-medium text-white bg-sage rounded-lg hover:bg-sage-hover cursor-pointer"
+              className="px-3 py-1.5 text-xs font-medium text-white bg-sage rounded-lg hover:bg-sage-hover disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
-              Generate Check-In QR
+              Generate Today&apos;s Attendance QR
             </button>
             <button
               type="button"
+              disabled={!canGenerateToday || generating}
               onClick={() => void handleGenerate('check_out')}
-              className="px-3 py-1.5 text-xs font-medium rounded-lg border border-border-subtle bg-canvas hover:bg-surface-muted cursor-pointer"
+              className="px-3 py-1.5 text-xs font-medium rounded-lg border border-border-subtle bg-canvas hover:bg-surface-muted disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
-              Generate Check-Out QR
+              Generate Today&apos;s Check-Out QR
             </button>
           </div>
         </div>
 
-        {error && <div role="alert" className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-2.5 text-xs text-[#991B1B]">{error}</div>}
-        {message && <div role="status" className="rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] p-2.5 text-xs text-[#166534]">{message}</div>}
+        {overview?.eligibility && (
+          <div
+            className={`rounded-lg border px-3 py-2 text-xs ${
+              canGenerateToday
+                ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#166534]'
+                : 'border-[#FDE68A] bg-[#FEFCE8] text-[#854D0E]'
+            }`}
+          >
+            {overview.eligibility.reason}
+          </div>
+        )}
+
+        {error && (
+          <div role="alert" className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-2.5 text-xs text-[#991B1B]">
+            {error}
+          </div>
+        )}
+        {message && (
+          <div role="status" className="rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] p-2.5 text-xs text-[#166534]">
+            {message}
+          </div>
+        )}
 
         {qrDataUrl && activeToken && (
           <div className="rounded-lg border border-border-subtle bg-canvas p-4 flex flex-col sm:flex-row items-center gap-5">
-            <img src={qrDataUrl} alt={`Event ${activePurpose} QR code`} className="w-44 h-44 rounded-lg border border-border-subtle bg-white p-2" />
+            <img
+              src={qrDataUrl}
+              alt={`Event ${activePurpose} QR code for ${activeDayLabel}`}
+              className="w-44 h-44 rounded-lg border border-border-subtle bg-white p-2"
+            />
             <div className="space-y-2 flex-1 min-w-0">
-              <div className="text-xs font-semibold uppercase text-sage">
-                Active {activePurpose === 'check_in' ? 'Check-In' : 'Check-Out'} Code
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold uppercase text-sage">
+                  Active {activePurpose === 'check_in' ? 'Check-In' : 'Check-Out'} Code
+                </span>
+                <span className="text-[11px] font-medium text-ink-secondary">
+                  {activeDayLabel}
+                </span>
               </div>
+              {activeExpiresAt && (
+                <div className="text-[11px] text-ink-secondary">
+                  Expires strictly at {new Date(activeExpiresAt).toLocaleString()} (same day only).
+                </div>
+              )}
               <div className="font-mono text-[11px] bg-surface border border-border-subtle rounded p-2 break-all text-ink-primary">
                 {activeToken}
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  void navigator.clipboard.writeText(activeToken);
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 1500);
-                }}
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded border border-border-subtle bg-surface hover:bg-surface-muted cursor-pointer"
-              >
-                <Copy className="w-3 h-3" />
-                {copied ? 'Copied' : 'Copy Code'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(activeToken);
+                    setCopied('code');
+                    setTimeout(() => setCopied(null), 1500);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded border border-border-subtle bg-surface hover:bg-surface-muted cursor-pointer"
+                >
+                  <Copy className="w-3 h-3" />
+                  {copied === 'code' ? 'Copied Code' : 'Copy Code'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(mobileScanLink);
+                    setCopied('link');
+                    setTimeout(() => setCopied(null), 1500);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded border border-border-subtle bg-surface hover:bg-surface-muted cursor-pointer"
+                >
+                  <Copy className="w-3 h-3" />
+                  {copied === 'link' ? 'Copied Link' : 'Copy Mobile Link'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {days.length > 0 && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="text-xs font-medium text-ink-secondary">
+                Day-by-Day Attendance &amp; QR Status
+              </div>
+              {selectedDayFilter && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedDayFilter('');
+                    void load('');
+                  }}
+                  className="text-[11px] text-sage hover:underline cursor-pointer"
+                >
+                  Show All Days
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {days.map((d) => {
+                const isSelected = selectedDayFilter === d.dateKey;
+                return (
+                  <button
+                    key={d.dateKey}
+                    type="button"
+                    onClick={() => {
+                      const next = isSelected ? '' : d.dateKey;
+                      setSelectedDayFilter(next);
+                      void load(next);
+                    }}
+                    className={`text-left rounded-lg border p-3 space-y-2 transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'border-sage bg-sage/5'
+                        : 'border-border-subtle bg-canvas hover:border-sage/50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-ink-primary">
+                        {d.label}
+                      </span>
+                      {d.isToday && (
+                        <span className="text-[10px] font-semibold uppercase text-sage">
+                          Today
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 text-[10px] font-medium">
+                      <span className={`px-1.5 py-0.5 rounded border ${qrStatusClass(d.checkInStatus)}`}>
+                        In: {qrStatusLabel(d.checkInStatus)}
+                      </span>
+                      <span className={`px-1.5 py-0.5 rounded border ${qrStatusClass(d.checkOutStatus)}`}>
+                        Out: {qrStatusLabel(d.checkOutStatus)}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-ink-secondary tabular-nums">
+                      {d.checkInCount} checked in · {d.confirmedCount} confirmed · {d.totalHours}h
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}
 
         {sessions.length > 0 && (
           <div className="space-y-1.5">
-            <div className="text-xs font-medium text-ink-secondary">Recent QR Sessions</div>
+            <div className="text-xs font-medium text-ink-secondary">
+              QR Issuance &amp; Revocation History
+            </div>
             <div className="space-y-1.5">
-              {sessions.slice(0, 6).map((s) => (
-                <div key={s.id} className="flex flex-wrap items-center justify-between gap-2 text-xs rounded-lg border border-border-subtle bg-canvas px-3 py-2">
-                  <span>
-                    <strong className="uppercase">{s.purpose.replace('_', ' ')}</strong> · {s.usedCount} scans · expires {new Date(s.expiresAt).toLocaleString()}
-                  </span>
-                  {s.isActive ? (
-                    <button
-                      type="button"
-                      onClick={() => void handleRevoke(s.id)}
-                      className="text-[11px] font-medium text-[#991B1B] hover:underline cursor-pointer"
-                    >
-                      Revoke
-                    </button>
-                  ) : (
-                    <span className="text-[10px] uppercase text-ink-secondary">{s.revokedAt ? 'Revoked' : 'Expired'}</span>
+              {sessions.slice(0, 12).map((s) => (
+                <div
+                  key={s.id}
+                  className="text-xs rounded-lg border border-border-subtle bg-canvas px-3 py-2 space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-ink-primary">
+                      <strong className="uppercase">{s.purpose.replace('_', ' ')}</strong> · Day {s.eventDayNumber} ({s.eventDayKey}) · {s.usedCount} scans · expires {new Date(s.expiresAt).toLocaleString()}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className={`px-1.5 py-0.5 text-[10px] font-semibold uppercase rounded border ${qrStatusClass(s.status)}`}>
+                        {qrStatusLabel(s.status)}
+                      </span>
+                      {s.isActive && revokeTargetId !== s.id && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRevokeTargetId(s.id);
+                            setRevokeReason('');
+                          }}
+                          className="text-[11px] font-medium text-[#991B1B] hover:underline cursor-pointer"
+                        >
+                          Revoke
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="text-[11px] text-ink-secondary">
+                    Issued by {s.issuedByEmail || 'Organizer'}
+                    {s.replacedSessionId ? ' · Reissued (replaced prior session)' : ''}
+                    {s.revokedAt ? ` · Revoked ${new Date(s.revokedAt).toLocaleString()}` : ''}
+                    {s.revokedByEmail ? ` by ${s.revokedByEmail}` : ''}
+                    {s.revocationReason ? ` — "${s.revocationReason}"` : ''}
+                  </div>
+                  {revokeTargetId === s.id && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <input
+                        type="text"
+                        value={revokeReason}
+                        onChange={(e) => setRevokeReason(e.target.value)}
+                        placeholder="Optional revocation reason (e.g. rotated at gate)"
+                        className="flex-1 min-w-[200px] rounded border border-border-subtle bg-surface px-2 py-1 text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleRevokeSubmit(s.id)}
+                        className="px-2.5 py-1 text-[11px] font-medium text-white bg-[#991B1B] rounded hover:opacity-90 cursor-pointer"
+                      >
+                        Confirm Revoke
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRevokeTargetId(null);
+                          setRevokeReason('');
+                        }}
+                        className="px-2 py-1 text-[11px] rounded border border-border-subtle bg-surface cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
                   )}
                 </div>
               ))}
@@ -413,17 +641,36 @@ export function NgoQrAttendanceSection({
       </div>
 
       <div className="bg-surface border border-border-subtle rounded-xl p-5 space-y-3">
-        <h4 className="text-sm font-semibold text-ink-primary">QR Check-Ins Pending Review</h4>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="text-sm font-semibold text-ink-primary">
+            Daily QR Attendance Records{selectedDayFilter ? ` — ${selectedDayFilter}` : ''}
+          </h4>
+          {selectedDayFilter && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedDayFilter('');
+                void load('');
+              }}
+              className="text-xs text-sage hover:underline cursor-pointer"
+            >
+              Clear Day Filter
+            </button>
+          )}
+        </div>
         {loading ? (
           <p className="text-xs text-ink-secondary">Loading...</p>
         ) : checkIns.length === 0 ? (
-          <p className="text-xs text-ink-secondary">No volunteers have scanned QR codes for this event yet.</p>
+          <p className="text-xs text-ink-secondary">
+            No volunteers have scanned QR codes for {selectedDayFilter || 'this event'} yet.
+          </p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-xs text-left">
               <thead>
                 <tr className="border-b border-border-subtle text-ink-secondary">
                   <th className="py-2 pr-3">Volunteer</th>
+                  <th className="py-2 pr-3">Event Day</th>
                   <th className="py-2 pr-3">Check-In</th>
                   <th className="py-2 pr-3">Check-Out</th>
                   <th className="py-2 pr-3">Hours</th>
@@ -437,8 +684,15 @@ export function NgoQrAttendanceSection({
                       <div className="font-medium text-ink-primary">{row.studentName}</div>
                       <div className="text-[10px] text-ink-secondary">{row.institution}</div>
                     </td>
-                    <td className="py-2 pr-3 tabular-nums">{new Date(row.checkInAt).toLocaleTimeString()}</td>
-                    <td className="py-2 pr-3 tabular-nums">{row.checkOutAt ? new Date(row.checkOutAt).toLocaleTimeString() : '—'}</td>
+                    <td className="py-2 pr-3 tabular-nums whitespace-nowrap text-ink-secondary">
+                      Day {row.eventDayNumber} · {row.eventDayKey}
+                    </td>
+                    <td className="py-2 pr-3 tabular-nums">
+                      {new Date(row.checkInAt).toLocaleTimeString()}
+                    </td>
+                    <td className="py-2 pr-3 tabular-nums">
+                      {row.checkOutAt ? new Date(row.checkOutAt).toLocaleTimeString() : '—'}
+                    </td>
                     <td className="py-2 pr-3 tabular-nums">{row.calculatedHours}h</td>
                     <td className="py-2">
                       {row.status === 'confirmed' ? (
@@ -451,7 +705,7 @@ export function NgoQrAttendanceSection({
                           onClick={() => void handleConfirm(row.id)}
                           className="px-2.5 py-1 text-[11px] font-medium text-white bg-sage rounded hover:bg-sage-hover cursor-pointer"
                         >
-                          Verify & Record
+                          Verify &amp; Record
                         </button>
                       )}
                     </td>

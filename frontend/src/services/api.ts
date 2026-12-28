@@ -3211,34 +3211,146 @@ export interface PublicPortfolioDto {
   }>;
 }
 
+export type QrSessionVisualStatus = 'active' | 'expired' | 'revoked';
+
 export interface QrSessionItemDto {
   id: string;
   purpose: 'check_in' | 'check_out';
+  eventDayKey: string;
+  eventDayNumber: number;
+  eventTimezone: string;
   validFrom: string;
   expiresAt: string;
   revokedAt: string | null;
+  revocationReason: string;
+  replacedSessionId: string | null;
+  issuedByEmail: string;
+  revokedByEmail: string;
   usedCount: number;
+  status: QrSessionVisualStatus;
   isActive: boolean;
+  createdAt?: string;
+}
+
+export interface EventQrDaySummaryDto {
+  dayNumber: number;
+  dateKey: string;
+  label: string;
+  isToday: boolean;
+  isPast: boolean;
+  isFuture: boolean;
+  checkInStatus: QrSessionVisualStatus | 'not_issued';
+  checkOutStatus: QrSessionVisualStatus | 'not_issued';
+  activeCheckInSessionId: string | null;
+  activeCheckOutSessionId: string | null;
+  checkInCount: number;
+  checkedOutCount: number;
+  confirmedCount: number;
+  totalHours: number;
+  canGenerateNow: boolean;
+  eligibilityReason: string;
 }
 
 export interface NgoQrCheckInItemDto {
   id: string;
   studentName: string;
   institution: string;
+  eventDayKey: string;
+  eventDayNumber: number;
   checkInAt: string;
   checkOutAt: string | null;
   calculatedHours: number;
   status: 'checked_in' | 'checked_out' | 'confirmed';
 }
 
+export interface NgoQrOverviewResponse {
+  success: boolean;
+  event: {
+    id: string;
+    title: string;
+    status: string;
+    startDate: string;
+    endDate: string;
+    eventTimezone: string;
+    totalDays: number;
+    todayKey: string;
+    currentDayNumber: number | null;
+    scheduleState: 'before_event' | 'active_day' | 'after_event';
+    isOutdoor: boolean;
+  };
+  eligibility: {
+    canGenerateToday: boolean;
+    reason: string;
+  };
+  days: EventQrDaySummaryDto[];
+  sessions: QrSessionItemDto[];
+  checkIns: NgoQrCheckInItemDto[];
+}
+
 export interface StudentQrCheckInItemDto {
   id: string;
   eventId: string;
   eventTitle: string;
+  eventDayKey: string;
+  eventDayNumber: number;
+  eventTimezone: string;
   checkInAt: string;
   checkOutAt: string | null;
   calculatedHours: number;
   status: 'checked_in' | 'checked_out' | 'confirmed';
+}
+
+export interface AdminQrOversightResponse {
+  success: boolean;
+  summary: {
+    totalSessions: number;
+    activeSessions: number;
+    revokedSessions: number;
+    totalCheckIns: number;
+    confirmedCheckIns: number;
+    totalAuditEntries: number;
+  };
+  sessions: Array<{
+    id: string;
+    eventId: string;
+    eventTitle: string;
+    organizationName: string;
+    purpose: 'check_in' | 'check_out';
+    eventDayKey: string;
+    eventDayNumber: number;
+    eventTimezone: string;
+    issuedByEmail: string;
+    revokedByEmail: string;
+    revocationReason: string;
+    replacedSessionId: string | null;
+    validFrom: string;
+    expiresAt: string;
+    revokedAt: string | null;
+    usedCount: number;
+    status: QrSessionVisualStatus;
+  }>;
+  checkIns: Array<{
+    id: string;
+    eventId: string;
+    eventTitle: string;
+    studentName: string;
+    studentEmail: string;
+    eventDayKey: string;
+    eventDayNumber: number;
+    eventTimezone: string;
+    checkInAt: string;
+    checkOutAt: string | null;
+    calculatedHours: number;
+    status: 'checked_in' | 'checked_out' | 'confirmed';
+  }>;
+  auditLogs: Array<{
+    id: string;
+    action: string;
+    actorRole: string;
+    actorEmail: string;
+    details: Record<string, unknown>;
+    createdAt: string;
+  }>;
 }
 
 export interface StudentFeedbackItemDto {
@@ -3661,16 +3773,22 @@ export async function downloadNgoAnalyticsReportApi(
 export async function createNgoQrSessionApi(
   token: string | null,
   eventId: string,
-  payload: {purpose: 'check_in' | 'check_out'; ttlMinutes?: number}
+  payload: {purpose: 'check_in' | 'check_out'; ttlMinutes?: number; reason?: string}
 ): Promise<{
   success: boolean;
   message: string;
   session: {
     id: string;
+    eventId: string;
     purpose: 'check_in' | 'check_out';
     token: string;
+    eventDayKey: string;
+    eventDayNumber: number;
+    totalDays: number;
+    eventTimezone: string;
     validFrom: string;
     expiresAt: string;
+    replacedSessionId: string | null;
   };
 }> {
   const res = await apiFetch(
@@ -3687,14 +3805,12 @@ export async function createNgoQrSessionApi(
 
 export async function fetchNgoQrSessionsApi(
   token: string | null,
-  eventId: string
-): Promise<{
-  success: boolean;
-  sessions: QrSessionItemDto[];
-  checkIns: NgoQrCheckInItemDto[];
-}> {
+  eventId: string,
+  dayKey?: string
+): Promise<NgoQrOverviewResponse> {
+  const q = dayKey ? `?dayKey=${encodeURIComponent(dayKey)}` : '';
   const res = await apiFetch(
-    `/api/ngo/events/${encodeURIComponent(eventId)}/qr-sessions`,
+    `/api/ngo/events/${encodeURIComponent(eventId)}/qr-sessions${q}`,
     {
       method: 'GET',
       credentials: 'include',
@@ -3706,14 +3822,16 @@ export async function fetchNgoQrSessionsApi(
 
 export async function revokeNgoQrSessionApi(
   token: string | null,
-  sessionId: string
+  sessionId: string,
+  reason?: string
 ): Promise<{success: boolean; message: string}> {
   const res = await apiFetch(
     `/api/ngo/qr-sessions/${encodeURIComponent(sessionId)}/revoke`,
     {
       method: 'POST',
       credentials: 'include',
-      headers: authHeaders(token),
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify(reason ? {reason} : {}),
     }
   );
   return parseApiResponse(res);
@@ -3733,6 +3851,23 @@ export async function confirmNgoQrCheckInApi(
       body: JSON.stringify(payload),
     }
   );
+  return parseApiResponse(res);
+}
+
+export async function fetchAdminQrOversightApi(
+  token: string | null,
+  filters?: {eventId?: string; dayKey?: string; limit?: number}
+): Promise<AdminQrOversightResponse> {
+  const p = new URLSearchParams();
+  if (filters?.eventId) p.set('eventId', filters.eventId);
+  if (filters?.dayKey) p.set('dayKey', filters.dayKey);
+  if (filters?.limit) p.set('limit', String(filters.limit));
+  const qs = p.toString();
+  const res = await apiFetch(`/api/admin/qr-oversight${qs ? `?${qs}` : ''}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
   return parseApiResponse(res);
 }
 

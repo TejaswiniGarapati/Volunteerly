@@ -481,14 +481,26 @@ export function StudentPortfolioSection({token}: {token: string | null}) {
   );
 }
 
-export function StudentQrCheckInSection({token}: {token: string | null}) {
-  const [qrCode, setQrCode] = useState('');
+export function StudentQrCheckInSection({
+  token,
+  initialQrCode,
+}: {
+  token: string | null;
+  initialQrCode?: string;
+}) {
+  const [qrCode, setQrCode] = useState(() => initialQrCode || '');
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [checkIns, setCheckIns] = useState<StudentQrCheckInItemDto[]>([]);
   const [feedbacks, setFeedbacks] = useState<StudentFeedbackItemDto[]>([]);
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (initialQrCode && !qrCode) {
+      setQrCode(initialQrCode);
+    }
+  }, [initialQrCode, qrCode]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -533,12 +545,18 @@ export function StudentQrCheckInSection({token}: {token: string | null}) {
         <div className="flex items-center gap-2">
           <QrCode className="w-4 h-4 text-sage" />
           <h3 className="text-base font-semibold text-ink-primary">
-            QR Check-In & Check-Out
+            QR Check-In &amp; Check-Out
           </h3>
         </div>
         <p className="text-xs text-ink-secondary">
-          Scan the organizer&apos;s event QR code with your camera app to copy the attendance code, then paste and submit it below to record your check-in or check-out. Hours are calculated server-side and confirmed by the NGO.
+          Scan today&apos;s organizer-issued event QR code with your phone camera or paste the attendance code below. Each event day requires its own check-in and check-out. Hours are calculated strictly server-side and verified by the organizer.
         </p>
+
+        {initialQrCode && qrCode === initialQrCode && (
+          <div className="rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] p-3 text-xs text-[#1E3A8A]">
+            QR attendance code pre-filled from your scanned link. Review it and click <strong>Submit QR Code</strong> to confirm attendance for today.
+          </div>
+        )}
 
         {error && (
           <div role="alert" className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-xs text-[#991B1B]">
@@ -557,7 +575,7 @@ export function StudentQrCheckInSection({token}: {token: string | null}) {
             required
             value={qrCode}
             onChange={(e) => setQrCode(e.target.value)}
-            placeholder="Paste QR attendance code (VQ1....)"
+            placeholder="Paste today's QR attendance code (VQ2....)"
             className="flex-1 rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-xs font-mono"
           />
           <button
@@ -571,7 +589,7 @@ export function StudentQrCheckInSection({token}: {token: string | null}) {
       </div>
 
       <div className="bg-surface border border-border-subtle rounded-xl p-5 space-y-3">
-        <h4 className="text-sm font-semibold text-ink-primary">My QR Attendance Log</h4>
+        <h4 className="text-sm font-semibold text-ink-primary">My Daily QR Attendance Log</h4>
         {loading ? (
           <p className="text-xs text-ink-secondary">Loading...</p>
         ) : checkIns.length === 0 ? (
@@ -582,6 +600,7 @@ export function StudentQrCheckInSection({token}: {token: string | null}) {
               <thead>
                 <tr className="border-b border-border-subtle text-ink-secondary">
                   <th className="py-2 pr-3">Event</th>
+                  <th className="py-2 pr-3">Event Day</th>
                   <th className="py-2 pr-3">Check-In</th>
                   <th className="py-2 pr-3">Check-Out</th>
                   <th className="py-2 pr-3">Hours</th>
@@ -592,6 +611,9 @@ export function StudentQrCheckInSection({token}: {token: string | null}) {
                 {checkIns.map((row) => (
                   <tr key={row.id} className="border-b border-border-subtle/60">
                     <td className="py-2 pr-3 font-medium text-ink-primary">{row.eventTitle}</td>
+                    <td className="py-2 pr-3 tabular-nums whitespace-nowrap text-ink-secondary">
+                      Day {row.eventDayNumber} · {row.eventDayKey}
+                    </td>
                     <td className="py-2 pr-3 tabular-nums">{new Date(row.checkInAt).toLocaleString()}</td>
                     <td className="py-2 pr-3 tabular-nums">
                       {row.checkOutAt ? new Date(row.checkOutAt).toLocaleString() : '—'}

@@ -26,9 +26,14 @@ import {
 import {
   confirmQrAttendanceRecord,
   generateEventQrSession,
+  getAdminQrOversight,
+  getNgoEventQrOverview,
   processStudentQrScan,
+  revokeEventQrSession,
 } from '../services/qrAttendanceService.ts';
+import {formatLocalDateKey, isValidDateKey} from '../utils/eventDays.ts';
 import {APPROVED_REGISTRATION_STATUSES} from '../utils/eventLifecycle.ts';
+import {DEFAULT_EVENT_TIMEZONE, normalizeEventTimezone} from '../utils/recruitmentTimeline.ts';
 import {optionalPlainString} from '../utils/sanitize.ts';
 
 function isValidHttpUrl(value: string): boolean {
@@ -314,19 +319,27 @@ export async function createNgoQrSession(
     return;
   }
   const ttlMinutes = req.body?.ttlMinutes !== undefined ? Number(req.body.ttlMinutes) : 120;
+  const reason = optionalPlainString(req.body?.reason);
   const result = await generateEventQrSession({
     eventId,
     ngoUserId: ngoUser._id,
     purpose: purposeRaw as QrSessionPurpose,
     ttlMinutes,
+    reason,
   });
   if (!result.ok) {
-    res.status(result.status).json({success: false, error: result.error});
+    res.status(result.status).json({
+      success: false,
+      error: result.error,
+      ...(result.errorCode ? {errorCode: result.errorCode} : {}),
+    });
     return;
   }
   res.status(201).json({
     success: true,
-    message: `Generated ${purposeRaw === 'check_in' ? 'check-in' : 'check-out'} QR code.`,
+    message: `Generated Day ${result.session.eventDayNumber} (${result.session.eventDayKey}) ${
+      purposeRaw === 'check_in' ? 'check-in' : 'check-out'
+    } QR code.`,
     session: result.session,
   });
 }
@@ -341,57 +354,26 @@ export async function listNgoQrSessions(
     res.status(400).json({success: false, error: 'Invalid event ID.'});
     return;
   }
-  const event = await Event.findById(eventId).select('ngoUserId title').lean();
-  if (!event) {
-    res.status(404).json({success: false, error: 'Event not found.'});
+  const rawDayKey = typeof req.query.dayKey === 'string' ? req.query.dayKey.trim() : '';
+  const dayKey = rawDayKey && isValidDateKey(rawDayKey) ? rawDayKey : undefined;
+
+  const result = await getNgoEventQrOverview({
+    eventId,
+    ngoUserId: ngoUser._id,
+    dayKey,
+  });
+  if (!result.ok) {
+    res.status(result.status).json({success: false, error: result.error});
     return;
   }
-  if (String(event.ngoUserId) !== String(ngoUser._id)) {
-    res.status(403).json({success: false, error: 'Access restricted to event owner.'});
-    return;
-  }
-
-  const [sessions, checkIns] = await Promise.all([
-    EventQrSession.find({eventId})
-      .select('purpose validFrom expiresAt revokedAt usedCount createdAt')
-      .sort({createdAt: -1})
-      .limit(20)
-      .lean(),
-    QrCheckIn.find({eventId}).sort({checkInAt: -1}).limit(100).lean(),
-  ]);
-
-  const studentIds = Array.from(new Set(checkIns.map((c) => String(c.studentUserId))));
-  const profiles =
-    studentIds.length > 0
-      ? await StudentProfile.find({userId: {$in: studentIds}})
-          .select('userId fullName institution')
-          .lean()
-      : [];
-  const pMap = new Map(profiles.map((p) => [String(p.userId), p]));
 
   res.status(200).json({
     success: true,
-    sessions: sessions.map((s) => ({
-      id: String(s._id),
-      purpose: s.purpose,
-      validFrom: s.validFrom,
-      expiresAt: s.expiresAt,
-      revokedAt: s.revokedAt || null,
-      usedCount: s.usedCount,
-      isActive: !s.revokedAt && new Date(s.expiresAt).getTime() >= Date.now(),
-    })),
-    checkIns: checkIns.map((c) => {
-      const p = pMap.get(String(c.studentUserId));
-      return {
-        id: String(c._id),
-        studentName: p?.fullName || 'Volunteer',
-        institution: p?.institution || '',
-        checkInAt: c.checkInAt,
-        checkOutAt: c.checkOutAt || null,
-        calculatedHours: c.calculatedHours,
-        status: c.status,
-      };
-    }),
+    event: result.event,
+    eligibility: result.eligibility,
+    days: result.days,
+    sessions: result.sessions,
+    checkIns: result.checkIns,
   });
 }
 
@@ -405,20 +387,21 @@ export async function revokeNgoQrSession(
     res.status(400).json({success: false, error: 'Invalid session ID.'});
     return;
   }
-  const session = await EventQrSession.findById(sessionId);
-  if (!session) {
-    res.status(404).json({success: false, error: 'QR session not found.'});
+  const reason = optionalPlainString(req.body?.reason);
+  const result = await revokeEventQrSession({
+    sessionId,
+    ngoUserId: ngoUser._id,
+    reason,
+  });
+  if (!result.ok) {
+    res.status(result.status).json({success: false, error: result.error});
     return;
   }
-  if (String(session.ngoUserId) !== String(ngoUser._id)) {
-    res
-      .status(403)
-      .json({success: false, error: 'Not authorized to revoke this QR session.'});
-    return;
-  }
-  session.revokedAt = new Date();
-  await session.save();
-  res.status(200).json({success: true, message: 'QR session revoked.'});
+  res.status(200).json({
+    success: true,
+    message: 'QR session revoked.',
+    session: result.session,
+  });
 }
 
 export async function confirmNgoQrCheckIn(
@@ -451,7 +434,11 @@ export async function confirmNgoQrCheckIn(
     record: {
       id: String(result.record._id),
       status: result.record.status,
+      eventDayKey: result.record.eventDayKey || '',
+      eventDayNumber: result.record.eventDayNumber || 1,
       calculatedHours: result.record.calculatedHours,
+      totalEventHours: result.attendance.hoursServed,
+      attendedDaysCount: result.attendance.attendedDaysCount || 1,
       attendanceId: String(result.attendance._id),
     },
   });
@@ -462,6 +449,7 @@ export async function scanStudentQrCode(
   res: Response
 ): Promise<void> {
   const studentUser = req.authUser!;
+  // Only accept the signed QR token; never trust client-submitted eventId, studentId, date, or hours.
   const token = optionalPlainString(req.body?.token);
   if (!token) {
     res.status(400).json({success: false, error: 'QR attendance code is required.'});
@@ -472,7 +460,11 @@ export async function scanStudentQrCode(
     token,
   });
   if (!result.ok) {
-    res.status(result.status).json({success: false, error: result.error});
+    res.status(result.status).json({
+      success: false,
+      error: result.error,
+      ...(result.errorCode ? {errorCode: result.errorCode} : {}),
+    });
     return;
   }
   res.status(200).json({
@@ -490,25 +482,67 @@ export async function listStudentQrCheckIns(
   const studentUser = req.authUser!;
   const records = await QrCheckIn.find({studentUserId: studentUser._id})
     .sort({checkInAt: -1})
-    .limit(50)
+    .limit(100)
     .lean();
   const evIds = records.map((r) => r.eventId);
   const events =
     evIds.length > 0
-      ? await Event.find({_id: {$in: evIds}}).select('title status').lean()
+      ? await Event.find({_id: {$in: evIds}})
+          .select('title status eventTimezone')
+          .lean()
       : [];
   const evMap = new Map(events.map((e) => [String(e._id), e]));
   res.status(200).json({
     success: true,
-    checkIns: records.map((r) => ({
-      id: String(r._id),
-      eventId: String(r.eventId),
-      eventTitle: evMap.get(String(r.eventId))?.title || 'Event',
-      checkInAt: r.checkInAt,
-      checkOutAt: r.checkOutAt || null,
-      calculatedHours: r.calculatedHours,
-      status: r.status,
-    })),
+    checkIns: records.map((r) => {
+      const ev = evMap.get(String(r.eventId));
+      const tz = normalizeEventTimezone(ev?.eventTimezone || DEFAULT_EVENT_TIMEZONE);
+      const dayKey =
+        r.eventDayKey && isValidDateKey(r.eventDayKey)
+          ? r.eventDayKey
+          : formatLocalDateKey(new Date(r.checkInAt), tz);
+      return {
+        id: String(r._id),
+        eventId: String(r.eventId),
+        eventTitle: ev?.title || 'Event',
+        eventDayKey: dayKey,
+        eventDayNumber: r.eventDayNumber || 1,
+        eventTimezone: tz,
+        checkInAt: r.checkInAt,
+        checkOutAt: r.checkOutAt || null,
+        calculatedHours: r.calculatedHours,
+        status: r.status,
+      };
+    }),
+  });
+}
+
+export async function getAdminQrOversightController(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const rawEventId = typeof req.query.eventId === 'string' ? req.query.eventId.trim() : '';
+  const rawDayKey = typeof req.query.dayKey === 'string' ? req.query.dayKey.trim() : '';
+  const limit = req.query.limit !== undefined ? Number(req.query.limit) : 50;
+
+  if (rawEventId && !mongoose.isValidObjectId(rawEventId)) {
+    res.status(400).json({success: false, error: 'Invalid eventId filter.'});
+    return;
+  }
+  if (rawDayKey && !isValidDateKey(rawDayKey)) {
+    res.status(400).json({success: false, error: 'dayKey must use YYYY-MM-DD format.'});
+    return;
+  }
+
+  const oversight = await getAdminQrOversight({
+    eventId: rawEventId || undefined,
+    dayKey: rawDayKey || undefined,
+    limit,
+  });
+
+  res.status(200).json({
+    success: true,
+    ...oversight,
   });
 }
 
