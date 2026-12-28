@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import {useAuth} from '../context/AuthContext';
 import {StudentCertificatesSection} from './StudentCertificatesSection';
+import {StudentEnhancementsPanel} from './StudentEnhancementsPanel';
 import {
   StudentAnalyticsSection,
   StudentFeedbackModal,
@@ -1135,9 +1136,20 @@ export function StudentPortal({
                       </p>
 
                       <div className="flex flex-wrap items-center gap-3 text-xs text-ink-secondary pt-1 font-mono tabular-nums">
-                        <span>Starts {formatDateShort(ev.startDate)}</span>
+                        <span>Opens {formatDateShort(ev.applicationOpenAt || ev.publishedAt)}</span>
                         <span aria-hidden="true">·</span>
-                        <span>Deadline {formatDateShort(ev.registrationDeadline)}</span>
+                        <span>
+                          Closes{' '}
+                          {formatDateShort(
+                            ev.extendedApplicationCloseAt ||
+                              ev.originalApplicationCloseAt ||
+                              ev.applicationCloseAt ||
+                              ev.registrationDeadline
+                          )}
+                          {ev.extendedApplicationCloseAt ? ' (ext.)' : ''}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>Event {formatDateShort(ev.startDate)}</span>
                         <span aria-hidden="true">·</span>
                         <span>
                           {ev.spotsRemaining} of {ev.maxVolunteers} spots open
@@ -2159,21 +2171,41 @@ export function StudentPortal({
 
                 <div className="grid sm:grid-cols-2 gap-3 text-xs font-mono tabular-nums bg-canvas border border-border-subtle rounded-lg p-4">
                   <div>
-                    <span className="text-ink-secondary">Starts: </span>
+                    <span className="text-ink-secondary">Apps Open: </span>
+                    <span className="text-ink-primary">
+                      {formatDateTime(detailEvent.applicationOpenAt || detailEvent.publishedAt)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-ink-secondary">Original Close: </span>
+                    <span className="text-ink-primary">
+                      {formatDateTime(
+                        detailEvent.originalApplicationCloseAt ||
+                          detailEvent.applicationCloseAt ||
+                          detailEvent.registrationDeadline
+                      )}
+                    </span>
+                  </div>
+                  {detailEvent.extendedApplicationCloseAt && (
+                    <div>
+                      <span className="text-ink-secondary">Extended Close: </span>
+                      <span className="text-amber-800 font-medium">
+                        {formatDateTime(detailEvent.extendedApplicationCloseAt)}
+                      </span>
+                    </div>
+                  )}
+                  <div>
+                    <span className="text-ink-secondary">
+                      Event Starts ({detailEvent.eventTimezone || 'Asia/Kolkata'}):{' '}
+                    </span>
                     <span className="text-ink-primary">
                       {formatDateTime(detailEvent.startDate)}
                     </span>
                   </div>
                   <div>
-                    <span className="text-ink-secondary">Ends: </span>
+                    <span className="text-ink-secondary">Event Ends: </span>
                     <span className="text-ink-primary">
                       {formatDateTime(detailEvent.endDate)}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-ink-secondary">Deadline: </span>
-                    <span className="text-ink-primary">
-                      {formatDateTime(detailEvent.registrationDeadline)}
                     </span>
                   </div>
                   <div>
@@ -2222,7 +2254,11 @@ export function StudentPortal({
                   </div>
                 ) : detailEvent.status !== 'published' ||
                   detailEvent.spotsRemaining <= 0 ||
-                  new Date(detailEvent.registrationDeadline).getTime() < Date.now() ? (
+                  new Date(
+                    detailEvent.extendedApplicationCloseAt ||
+                      detailEvent.applicationCloseAt ||
+                      detailEvent.registrationDeadline
+                  ).getTime() < Date.now() ? (
                   <div className="p-4 border border-border-subtle rounded-lg bg-surface-muted text-sm text-ink-secondary">
                     Registrations are closed for this event (
                     {detailEvent.spotsRemaining <= 0
@@ -2406,6 +2442,10 @@ export function StudentPortal({
           onSubmitted={(text) => setBanner({type: 'success', text})}
         />
       )}
+
+      <div className="px-4 pb-8 sm:px-6 lg:px-8">
+        <StudentEnhancementsPanel token={token} />
+      </div>
     </div>
   );
 }

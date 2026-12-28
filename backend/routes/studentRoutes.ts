@@ -41,9 +41,21 @@ import {
 import {asyncHandler} from '../middleware/asyncHandler.ts';
 import {requireAuth, requireRole} from '../middleware/auth.ts';
 import {
+  createMyEffectivenessDispute,
+  getMyEffectivenessProfile,
+  getStudentVerificationStatus,
+  listStudentNearbyEvents,
+  submitStudentIdentityConsent,
+} from '../controllers/enhancementController.ts';
+import {
+  deleteStudentProfileImage,
+  uploadStudentProfileImage,
+} from '../controllers/mediaController.ts';
+import {
   invitationResponseLimiter,
   preferenceUpdateLimiter,
 } from '../middleware/rateLimit.ts';
+import {uploadProfileImage} from '../middleware/upload.ts';
 
 const studentRouter = Router();
 
@@ -124,4 +136,20 @@ studentRouter.post(
   asyncHandler(acknowledgeStudentEventSafety)
 );
 
+studentRouter.post(
+  '/profile/image',
+  uploadProfileImage.single('image'),
+  asyncHandler(uploadStudentProfileImage)
+);
+studentRouter.delete('/profile/image', asyncHandler(deleteStudentProfileImage));
+studentRouter.get('/verification/status', asyncHandler(getStudentVerificationStatus));
+studentRouter.post(
+  '/verification/identity-consent',
+  asyncHandler(submitStudentIdentityConsent)
+);
+studentRouter.get('/effectiveness', asyncHandler(getMyEffectivenessProfile));
+studentRouter.post('/effectiveness/dispute', asyncHandler(createMyEffectivenessDispute));
+studentRouter.get('/nearby-events', asyncHandler(listStudentNearbyEvents));
+
 export default studentRouter;
+

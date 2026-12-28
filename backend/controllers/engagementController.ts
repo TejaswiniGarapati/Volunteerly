@@ -46,6 +46,11 @@ import {
   type VolunteeringMode,
 } from '../utils/engagementConstants.ts';
 import {
+  OFFLINE_EXTENSION_DAYS,
+  addCalendarDaysInTimezone,
+  normalizeEventTimezone,
+} from '../utils/recruitmentTimeline.ts';
+import {
   ACTIVE_REGISTRATION_STATUSES,
   APPROVED_REGISTRATION_STATUSES,
 } from '../utils/eventLifecycle.ts';
@@ -1218,13 +1223,69 @@ export async function extendNgoEventDeadline(
     return;
   }
 
-  const previousDeadline = new Date(event.registrationDeadline);
+  const previousDeadline = new Date(
+    event.extendedApplicationCloseAt ||
+      event.applicationCloseAt ||
+      event.registrationDeadline
+  );
   if (nextDeadline.getTime() <= previousDeadline.getTime()) {
     res.status(400).json({
       success: false,
       error: 'New registrationDeadline must be later than the current deadline.',
     });
     return;
+  }
+
+  // All newly created & newly published events are always persisted as 'enforced'.
+  // Historical pre-policy events may have 'legacy' or unset applicationScheduleMode.
+  const isLegacyEvent = event.applicationScheduleMode !== 'enforced';
+  if (!isLegacyEvent) {
+    if ((event.extensionCount || 0) >= 1) {
+      res.status(403).json({
+        success: false,
+        code: 'EXTENSION_LIMIT_REACHED',
+        error:
+          'The application deadline can only be extended once by 2 calendar days. No further extensions are permitted.',
+      });
+      return;
+    }
+
+    const tz = normalizeEventTimezone(event.eventTimezone);
+    const maxAllowed = addCalendarDaysInTimezone(
+      new Date(Math.max(previousDeadline.getTime(), Date.now())),
+      OFFLINE_EXTENSION_DAYS,
+      tz
+    );
+    // Allow sub-second ms remainder since timezone wall-clock calculation truncates to whole seconds
+    if (nextDeadline.getTime() > maxAllowed.getTime() + 999) {
+      res.status(400).json({
+        success: false,
+        code: 'STRICT_EXTENSION_LIMIT',
+        maxAllowedDeadline: maxAllowed,
+        error: `Applications can only be extended once by up to ${OFFLINE_EXTENSION_DAYS} calendar days (${tz}), ending no later than ${maxAllowed.toUTCString()}.`,
+      });
+      return;
+    }
+
+    if (nextDeadline.getTime() > new Date(event.startDate).getTime()) {
+      res.status(400).json({
+        success: false,
+        code: 'BEYOND_EVENT_DATE',
+        error: 'Cannot extend the application deadline beyond the scheduled event start date.',
+      });
+      return;
+    }
+
+    if (!event.originalApplicationCloseAt) {
+      event.originalApplicationCloseAt = new Date(
+        event.applicationCloseAt || event.registrationDeadline
+      );
+    }
+    event.extendedApplicationCloseAt = nextDeadline;
+    event.applicationCloseAt = nextDeadline;
+    event.extensionCount = (event.extensionCount || 0) + 1;
+    event.lastExtendedAt = new Date();
+    event.recruitmentStatus = 'extended';
   }
 
   if (nextDeadline.getTime() > new Date(event.endDate).getTime()) {

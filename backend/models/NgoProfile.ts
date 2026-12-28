@@ -69,6 +69,34 @@ export interface INgoProfile extends Document {
   certificateIssuanceAuthorized: boolean;
   signatoryUpdatedAt?: Date | null;
   signatoryUpdatedByUserId?: mongoose.Types.ObjectId | null;
+  logoImage?: {
+    publicId: string;
+    resourceType: string;
+    format: string;
+    url: string;
+    thumbnailUrl: string;
+    bytes: number;
+    width?: number;
+    height?: number;
+    uploadedAt: Date;
+  } | null;
+  headProfileImage?: {
+    publicId: string;
+    resourceType: string;
+    format: string;
+    url: string;
+    thumbnailUrl: string;
+    bytes: number;
+    width?: number;
+    height?: number;
+    uploadedAt: Date;
+  } | null;
+  registrationVerificationStatus?: 'pending' | 'under_review' | 'verified' | 'rejected' | 're_verification_required';
+  registrationVerifiedAt?: Date | null;
+  signingAuthorityVerificationStatus?: 'pending' | 'under_review' | 'verified' | 'rejected' | 're_verification_required';
+  signingAuthorityVerifiedAt?: Date | null;
+  signingAuthorityVerifiedByAdminId?: mongoose.Types.ObjectId | null;
+  signingAuthorityProofNote?: string;
   documents: INgoPrivateDocument[];
   createdAt: Date;
   updatedAt: Date;
@@ -278,6 +306,54 @@ const ngoProfileSchema = new Schema<INgoProfile>(
       ref: 'User',
       default: null,
     },
+    logoImage: {
+      type: new Schema(
+        {
+          publicId: {type: String, required: true, trim: true},
+          resourceType: {type: String, default: 'image', trim: true},
+          format: {type: String, default: '', trim: true},
+          url: {type: String, required: true, trim: true},
+          thumbnailUrl: {type: String, required: true, trim: true},
+          bytes: {type: Number, required: true, min: 1},
+          width: {type: Number, default: 0},
+          height: {type: Number, default: 0},
+          uploadedAt: {type: Date, default: Date.now},
+        },
+        {_id: false}
+      ),
+      default: null,
+    },
+    headProfileImage: {
+      type: new Schema(
+        {
+          publicId: {type: String, required: true, trim: true},
+          resourceType: {type: String, default: 'image', trim: true},
+          format: {type: String, default: '', trim: true},
+          url: {type: String, required: true, trim: true},
+          thumbnailUrl: {type: String, required: true, trim: true},
+          bytes: {type: Number, required: true, min: 1},
+          width: {type: Number, default: 0},
+          height: {type: Number, default: 0},
+          uploadedAt: {type: Date, default: Date.now},
+        },
+        {_id: false}
+      ),
+      default: null,
+    },
+    registrationVerificationStatus: {
+      type: String,
+      enum: ['pending', 'under_review', 'verified', 'rejected', 're_verification_required'],
+      default: 'pending',
+    },
+    registrationVerifiedAt: {type: Date, default: null},
+    signingAuthorityVerificationStatus: {
+      type: String,
+      enum: ['pending', 'under_review', 'verified', 'rejected', 're_verification_required'],
+      default: 'pending',
+    },
+    signingAuthorityVerifiedAt: {type: Date, default: null},
+    signingAuthorityVerifiedByAdminId: {type: Schema.Types.ObjectId, ref: 'User', default: null},
+    signingAuthorityProofNote: {type: String, default: '', trim: true, maxlength: 500},
     documents: {
       type: [ngoDocumentSchema],
       validate: {

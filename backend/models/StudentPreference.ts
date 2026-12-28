@@ -20,6 +20,10 @@ export interface INotificationPreferences {
   frequency: NotificationFrequency;
   pausePromotional: boolean;
   emailEnabled: boolean;
+  pushEnabled?: boolean;
+  nearbyEventsEnabled?: boolean;
+  nearbyRadiusKm?: number;
+  mutedCategories?: string[];
   quietHours: QuietHoursConfig;
 }
 
@@ -38,6 +42,11 @@ export interface IStudentPreference extends Document {
   homePincode?: string;
   maxTravelDistanceKm?: number | null;
   notificationPreferences: INotificationPreferences;
+  pushSubscription?: {
+    endpoint: string;
+    keys?: {p256dh?: string; auth?: string};
+    updatedAt: Date;
+  } | null;
   categoryAffinities: Map<string, number>;
   lastDigestSentAt?: Date | null;
   resetAt?: Date | null;
@@ -84,6 +93,24 @@ const notificationPreferencesSchema = new Schema<INotificationPreferences>(
     emailEnabled: {
       type: Boolean,
       default: true,
+    },
+    pushEnabled: {
+      type: Boolean,
+      default: false,
+    },
+    nearbyEventsEnabled: {
+      type: Boolean,
+      default: true,
+    },
+    nearbyRadiusKm: {
+      type: Number,
+      default: 25,
+      min: 1,
+      max: 500,
+    },
+    mutedCategories: {
+      type: [String],
+      default: [],
     },
     quietHours: {
       type: quietHoursSchema,
@@ -187,6 +214,20 @@ const studentPreferenceSchema = new Schema<IStudentPreference>(
         emailEnabled: true,
         quietHours: {...DEFAULT_QUIET_HOURS},
       }),
+    },
+    pushSubscription: {
+      type: new Schema(
+        {
+          endpoint: {type: String, required: true, trim: true, maxlength: 1000},
+          keys: {
+            p256dh: {type: String, default: '', trim: true, maxlength: 500},
+            auth: {type: String, default: '', trim: true, maxlength: 200},
+          },
+          updatedAt: {type: Date, default: Date.now},
+        },
+        {_id: false}
+      ),
+      default: null,
     },
     // Soft, bounded learned affinities kept strictly separate from explicit preferredCategories
     categoryAffinities: {

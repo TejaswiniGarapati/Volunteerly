@@ -39,6 +39,19 @@ export interface IStudentProfile extends Document {
   portfolioShowCertificates?: boolean;
   portfolioShowEvents?: boolean;
   portfolioShowBadges?: boolean;
+  profileImage?: {
+    publicId: string;
+    resourceType: string;
+    format: string;
+    url: string;
+    thumbnailUrl: string;
+    bytes: number;
+    width?: number;
+    height?: number;
+    uploadedAt: Date;
+  } | null;
+  collegeVerificationStatus?: 'pending' | 'under_review' | 'verified' | 'rejected' | 're_verification_required';
+  collegeVerifiedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -192,6 +205,29 @@ const studentProfileSchema = new Schema<IStudentProfile>(
     portfolioShowCertificates: {type: Boolean, default: true},
     portfolioShowEvents: {type: Boolean, default: true},
     portfolioShowBadges: {type: Boolean, default: true},
+    profileImage: {
+      type: new Schema(
+        {
+          publicId: {type: String, required: true, trim: true},
+          resourceType: {type: String, default: 'image', trim: true},
+          format: {type: String, default: '', trim: true},
+          url: {type: String, required: true, trim: true},
+          thumbnailUrl: {type: String, required: true, trim: true},
+          bytes: {type: Number, required: true, min: 1},
+          width: {type: Number, default: 0},
+          height: {type: Number, default: 0},
+          uploadedAt: {type: Date, default: Date.now},
+        },
+        {_id: false}
+      ),
+      default: null,
+    },
+    collegeVerificationStatus: {
+      type: String,
+      enum: ['pending', 'under_review', 'verified', 'rejected', 're_verification_required'],
+      default: 'pending',
+    },
+    collegeVerifiedAt: {type: Date, default: null},
   },
   {
     timestamps: true,

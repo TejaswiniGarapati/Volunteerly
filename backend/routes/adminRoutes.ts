@@ -36,6 +36,17 @@ import {
   getAdminRecruitmentOversight,
   reviewAdminOutdoorSafetyDeclaration,
 } from '../controllers/recruitmentController.ts';
+import {
+  getAdminAutomationStatus,
+  resolveAdminEventAnomaly,
+  runAdminAutomationTick,
+} from '../controllers/automationController.ts';
+import {
+  adminGetNgoReliability,
+  adminGetUnifiedExceptionQueue,
+  adminGetUserEffectiveness,
+  adminUpdateVerificationWorkflowState,
+} from '../controllers/enhancementController.ts';
 import {getAdminHealthDiagnostics} from '../controllers/healthController.ts';
 import {
   getMcaDatasetImportDetail,
@@ -174,6 +185,31 @@ export function createAdminRouter(options?: {
     asyncHandler(reviewAdminOutdoorSafetyDeclaration)
   );
   adminRouter.get('/qr-oversight', asyncHandler(getAdminQrOversightController));
+  adminRouter.get('/automation/status', asyncHandler(getAdminAutomationStatus));
+  adminRouter.post(
+    '/automation/run',
+    adminNotificationActionLimiter,
+    asyncHandler(runAdminAutomationTick)
+  );
+  adminRouter.patch(
+    '/automation/events/:eventId/anomalies/resolve',
+    adminNotificationActionLimiter,
+    asyncHandler(resolveAdminEventAnomaly)
+  );
+  adminRouter.patch(
+    '/verifications/:userId/workflow-state',
+    adminNotificationActionLimiter,
+    asyncHandler(adminUpdateVerificationWorkflowState)
+  );
+  adminRouter.get('/exceptions', asyncHandler(adminGetUnifiedExceptionQueue));
+  adminRouter.get(
+    '/users/:userId/effectiveness',
+    asyncHandler(adminGetUserEffectiveness)
+  );
+  adminRouter.get(
+    '/ngos/:userId/reliability',
+    asyncHandler(adminGetNgoReliability)
+  );
 
   return adminRouter;
 }

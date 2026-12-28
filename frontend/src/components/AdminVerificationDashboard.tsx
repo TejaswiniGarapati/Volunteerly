@@ -7,7 +7,10 @@ import {
 } from './AdminAnalyticsModerationPanel';
 import {AdminEngagementMonitoringPanel} from './AdminEngagementMonitoringPanel';
 import {AdminRecruitmentOversightPanel} from './RecruitmentSafetyPanels';
+import {AdminAutomationPanel} from './AdminAutomationPanel';
+import {AdminExceptionQueuePanel} from './AdminExceptionQueuePanel';
 import {McaDatasetImportPanel} from './McaDatasetImportPanel';
+import {useAutoRefresh} from '../hooks/useAutoRefresh';
 import {
   adminUpdateNgoSignatoryApi,
   approveApplication,
@@ -251,6 +254,8 @@ export function AdminVerificationDashboard() {
   useEffect(() => {
     void loadQueue();
   }, [loadQueue]);
+
+  useAutoRefresh(loadQueue, {intervalMs: 45_000});
 
   useEffect(() => {
     return () => {
@@ -1785,6 +1790,12 @@ export function AdminVerificationDashboard() {
 
       {/* Admin-only Recruitment Timeline, Extension & Outdoor Safety Oversight */}
       <AdminRecruitmentOversightPanel token={token} />
+
+      {/* Admin-only Workflow Automation Engine & Exception Review Queue */}
+      <AdminAutomationPanel token={token} />
+
+      {/* Admin-only Unified Exception Queue & Verification Workflow Controls */}
+      <AdminExceptionQueuePanel token={token} />
 
       {/* Admin-only Event-Day QR Attendance Oversight */}
       <AdminQrOversightPanel token={token} />

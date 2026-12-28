@@ -191,3 +191,107 @@ export async function fetchPrivateDocumentBuffer(
     contentType,
   };
 }
+
+export interface PublicProfileImageUploadResult {
+  publicId: string;
+  resourceType: 'image';
+  format: string;
+  url: string;
+  thumbnailUrl: string;
+  bytes: number;
+  width: number;
+  height: number;
+  uploadedAt: Date;
+}
+
+/**
+ * Uploads a validated profile image or NGO logo into a dedicated PUBLIC profile-image folder,
+ * strictly separated from private authenticated verification documents.
+ */
+export async function uploadPublicProfileImageToCloudinary(
+  buffer: Buffer,
+  scope: 'students' | 'ngo-logos' | 'ngo-heads',
+  ownerId: string
+): Promise<PublicProfileImageUploadResult> {
+  if (!configureCloudinaryClient()) {
+    const err = new Error(
+      'Cloudinary is not configured on the server. Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET.'
+    ) as Error & {statusCode?: number};
+    err.statusCode = 503;
+    throw err;
+  }
+
+  const safeOwnerId = String(ownerId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+  const folder = `volunteerly/profile-images/${scope}`;
+  const publicIdName = `${safeOwnerId}_${Date.now()}`;
+
+  return new Promise((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream(
+      {
+        folder,
+        public_id: publicIdName,
+        resource_type: 'image',
+        type: 'upload',
+        transformation: [
+          {width: 512, height: 512, crop: 'fill', gravity: 'auto'},
+          {quality: 'auto', fetch_format: 'auto'},
+        ],
+        timeout: 30000,
+      },
+      (error, result: UploadApiResponse | undefined) => {
+        if (error || !result) {
+          reject(new Error(error?.message || 'Cloudinary profile image upload failed.'));
+          return;
+        }
+        const thumbnailUrl = cloudinary.url(result.public_id, {
+          resource_type: 'image',
+          type: 'upload',
+          secure: true,
+          transformation: [
+            {width: 128, height: 128, crop: 'fill', gravity: 'auto'},
+            {quality: 'auto', fetch_format: 'auto'},
+          ],
+        });
+        resolve({
+          publicId: result.public_id,
+          resourceType: 'image',
+          format: result.format || 'jpg',
+          url: result.secure_url,
+          thumbnailUrl,
+          bytes: result.bytes,
+          width: result.width || 512,
+          height: result.height || 512,
+          uploadedAt: new Date(),
+        });
+      }
+    );
+
+    stream.on('error', (streamErr) => {
+      reject(
+        streamErr instanceof Error
+          ? streamErr
+          : new Error('Cloudinary profile image upload stream failed.')
+      );
+    });
+
+    stream.end(buffer);
+  });
+}
+
+export async function deletePublicProfileImageAsset(publicId: string): Promise<void> {
+  if (!publicId || !publicId.startsWith('volunteerly/profile-images/')) {
+    // Safety guard: never allow deleting assets outside the dedicated public profile-image namespace
+    return;
+  }
+  if (!configureCloudinaryClient()) return;
+  try {
+    await cloudinary.uploader.destroy(publicId, {
+      resource_type: 'image',
+      type: 'upload',
+      invalidate: true,
+    });
+  } catch {
+    // Best-effort cleanup
+  }
+}
+

@@ -8,6 +8,54 @@ export type AccountStatus =
   | 'rejected'
   | 'suspended';
 
+export type VerificationWorkflowState =
+  | 'pending'
+  | 'under_review'
+  | 'verified'
+  | 'rejected'
+  | 're_verification_required'
+  | 'suspended'
+  | 'revoked';
+
+export type IdentityVerificationMethod =
+  | 'none'
+  | 'masked_document'
+  | 'authorized_provider'
+  | 'alternative_review';
+
+export interface IProfileImageAsset {
+  publicId: string;
+  resourceType: string;
+  format: string;
+  url: string;
+  thumbnailUrl: string;
+  bytes: number;
+  width?: number;
+  height?: number;
+  uploadedAt: Date;
+}
+
+export interface IIdentityVerificationMeta {
+  method: IdentityVerificationMethod;
+  status: VerificationWorkflowState;
+  consentGiven: boolean;
+  consentAt?: Date | null;
+  providerReference?: string;
+  maskedLast4?: string;
+  verifiedAt?: Date | null;
+  verifiedByAdminId?: mongoose.Types.ObjectId | null;
+  notes?: string;
+}
+
+export interface IVerificationHistoryEntry {
+  fromState: VerificationWorkflowState | string;
+  toState: VerificationWorkflowState;
+  reason: string;
+  actorUserId?: mongoose.Types.ObjectId | null;
+  actorRole: 'admin' | 'ngo' | 'student' | 'system';
+  changedAt: Date;
+}
+
 export interface IUser extends Document {
   email: string;
   role: UserRole;
@@ -27,6 +75,13 @@ export interface IUser extends Document {
   approvedAt?: Date | null;
   approvedByAdminId?: mongoose.Types.ObjectId | null;
   lastLoginAt?: Date | null;
+  verificationState?: VerificationWorkflowState;
+  verificationExpiresAt?: Date | null;
+  verificationReviewedAt?: Date | null;
+  verificationReviewedByAdminId?: mongoose.Types.ObjectId | null;
+  verificationHistory?: IVerificationHistoryEntry[];
+  identityVerification?: IIdentityVerificationMeta;
+  profileImage?: IProfileImageAsset | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -120,6 +175,117 @@ const userSchema = new Schema<IUser>(
     },
     lastLoginAt: {
       type: Date,
+      default: null,
+    },
+    verificationState: {
+      type: String,
+      enum: [
+        'pending',
+        'under_review',
+        'verified',
+        'rejected',
+        're_verification_required',
+        'suspended',
+        'revoked',
+      ],
+      default: 'pending',
+      index: true,
+    },
+    verificationExpiresAt: {
+      type: Date,
+      default: null,
+      index: true,
+    },
+    verificationReviewedAt: {
+      type: Date,
+      default: null,
+    },
+    verificationReviewedByAdminId: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    verificationHistory: {
+      type: [
+        new Schema<IVerificationHistoryEntry>(
+          {
+            fromState: {type: String, default: 'pending', trim: true},
+            toState: {
+              type: String,
+              enum: [
+                'pending',
+                'under_review',
+                'verified',
+                'rejected',
+                're_verification_required',
+                'suspended',
+                'revoked',
+              ],
+              required: true,
+            },
+            reason: {type: String, default: '', trim: true, maxlength: 500},
+            actorUserId: {type: Schema.Types.ObjectId, ref: 'User', default: null},
+            actorRole: {
+              type: String,
+              enum: ['admin', 'ngo', 'student', 'system'],
+              default: 'system',
+            },
+            changedAt: {type: Date, default: Date.now},
+          },
+          {_id: false}
+        ),
+      ],
+      default: [],
+    },
+    identityVerification: {
+      type: new Schema<IIdentityVerificationMeta>(
+        {
+          method: {
+            type: String,
+            enum: ['none', 'masked_document', 'authorized_provider', 'alternative_review'],
+            default: 'none',
+          },
+          status: {
+            type: String,
+            enum: [
+              'pending',
+              'under_review',
+              'verified',
+              'rejected',
+              're_verification_required',
+              'suspended',
+              'revoked',
+            ],
+            default: 'pending',
+          },
+          consentGiven: {type: Boolean, default: false},
+          consentAt: {type: Date, default: null},
+          providerReference: {type: String, default: '', trim: true, maxlength: 120},
+          // Only optional last-4 digits allowed; full Aadhaar numbers are strictly forbidden
+          maskedLast4: {type: String, default: '', trim: true, maxlength: 4},
+          verifiedAt: {type: Date, default: null},
+          verifiedByAdminId: {type: Schema.Types.ObjectId, ref: 'User', default: null},
+          notes: {type: String, default: '', trim: true, maxlength: 500},
+        },
+        {_id: false}
+      ),
+      default: () => ({method: 'none', status: 'pending', consentGiven: false}),
+    },
+    profileImage: {
+      type: new Schema<IProfileImageAsset>(
+        {
+          publicId: {type: String, required: true, trim: true},
+          resourceType: {type: String, default: 'image', trim: true},
+          format: {type: String, default: '', trim: true},
+          url: {type: String, required: true, trim: true},
+          thumbnailUrl: {type: String, required: true, trim: true},
+          bytes: {type: Number, required: true, min: 1},
+          width: {type: Number, default: 0},
+          height: {type: Number, default: 0},
+          uploadedAt: {type: Date, default: Date.now},
+        },
+        {_id: false}
+      ),
       default: null,
     },
   },

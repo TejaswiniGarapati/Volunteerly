@@ -23,9 +23,12 @@ import {
   APPROVED_REGISTRATION_STATUSES,
 } from '../utils/eventLifecycle.ts';
 import {
-  DEFAULT_EXTENSION_MS,
+  OFFLINE_APPLICATION_WINDOW_DAYS,
+  OFFLINE_EXTENSION_DAYS,
   OUTDOOR_SAFETY_POLICY_VERSION,
+  addCalendarDaysInTimezone,
   deriveRecruitmentStatus,
+  normalizeEventTimezone,
 } from '../utils/recruitmentTimeline.ts';
 import {generateInvitationsForEvent, recordEventUpdate} from './invitationService.ts';
 import {
@@ -377,14 +380,14 @@ export async function evaluateAndRecordShortage(event: IEvent, now: Date = new D
     hasShortage,
     shortageCount,
     extensionCount: event.extensionCount || 0,
-    adminApprovedExtensionAllowance: event.adminApprovedExtensionAllowance || 0,
-    canSelfExtendTwoDays:
-      (event.extensionCount || 0) < 1 + (event.adminApprovedExtensionAllowance || 0),
+    adminApprovedExtensionAllowance: 0,
+    canSelfExtendTwoDays: (event.extensionCount || 0) < 1,
     recruitmentStatus: deriveRecruitmentStatus({
       eventStatus: event.status,
       applicationScheduleMode: event.applicationScheduleMode,
       applicationOpenAt: event.applicationOpenAt,
       applicationCloseAt: event.applicationCloseAt,
+      extendedApplicationCloseAt: event.extendedApplicationCloseAt,
       registrationDeadline: event.registrationDeadline,
       registeredCount: approvedCount,
       maxVolunteers: event.maxVolunteers,
@@ -414,22 +417,29 @@ export async function applyTwoDayDeadlineExtension(params: {
   }
 
   const used = event.extensionCount || 0;
-  const allowedByDefaultPlusAdmin = 1 + (event.adminApprovedExtensionAllowance || 0);
-  if (actorRole !== 'admin' && used >= allowedByDefaultPlusAdmin) {
+  // Strict policy: exactly ONE 2-calendar-day extension is permitted.
+  if (used >= 1) {
     return {
       ok: false as const,
       status: 403,
-      code: 'ADMIN_APPROVAL_REQUIRED',
+      code: 'EXTENSION_LIMIT_REACHED',
       error:
-        'You have already used the default 2-day deadline extension. Administrator approval is required for additional extensions.',
+        'The application deadline can only be extended once by 2 calendar days. No further extensions are permitted.',
     };
   }
 
-  const baseMs = Math.max(
-    new Date(event.registrationDeadline).getTime(),
-    now.getTime()
+  const eventTimezone = normalizeEventTimezone(event.eventTimezone);
+  const currentClose = new Date(
+    event.extendedApplicationCloseAt ||
+      event.applicationCloseAt ||
+      event.registrationDeadline
   );
-  const candidateDeadline = new Date(baseMs + DEFAULT_EXTENSION_MS);
+  const baseDate = new Date(Math.max(currentClose.getTime(), now.getTime()));
+  const candidateDeadline = addCalendarDaysInTimezone(
+    baseDate,
+    OFFLINE_EXTENSION_DAYS,
+    eventTimezone
+  );
   const eventStartMs = new Date(event.startDate).getTime();
 
   if (candidateDeadline.getTime() > eventStartMs) {
@@ -442,7 +452,13 @@ export async function applyTwoDayDeadlineExtension(params: {
     };
   }
 
-  const previousDeadline = new Date(event.registrationDeadline);
+  const previousDeadline = new Date(currentClose);
+  if (!event.originalApplicationCloseAt) {
+    event.originalApplicationCloseAt = new Date(
+      event.applicationCloseAt || event.registrationDeadline
+    );
+  }
+  event.extendedApplicationCloseAt = candidateDeadline;
   event.registrationDeadline = candidateDeadline;
   event.applicationCloseAt = candidateDeadline;
   event.extensionCount = used + 1;
@@ -628,6 +644,7 @@ export async function runRecruitmentAutomationSweep(now: Date = new Date()) {
       applicationScheduleMode: ev.applicationScheduleMode,
       applicationOpenAt: ev.applicationOpenAt,
       applicationCloseAt: ev.applicationCloseAt,
+      extendedApplicationCloseAt: ev.extendedApplicationCloseAt,
       registrationDeadline: ev.registrationDeadline,
       registeredCount: ev.registeredCount,
       maxVolunteers: ev.maxVolunteers,
@@ -648,7 +665,9 @@ export async function runRecruitmentAutomationSweep(now: Date = new Date()) {
           event: ev,
           type: 'event_update',
           title: `Applications Opened: ${ev.title}`,
-          message: `The 5-day application window for '${ev.title}' is now open.`,
+          message: ev.isRemote
+            ? `Applications for your online event '${ev.title}' are now open.`
+            : `The ${OFFLINE_APPLICATION_WINDOW_DAYS}-day application window for '${ev.title}' is now open.`,
           deepLink: `/ngo/events/${ev._id}`,
           dedupeKey: `app-open:${ev._id}`,
           now,

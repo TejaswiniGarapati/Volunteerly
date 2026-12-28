@@ -15,7 +15,7 @@ import {
 import {StudentProfile} from '../models/StudentProfile.ts';
 import {Task, type TaskStatus} from '../models/Task.ts';
 import {reconcileStudentTotalCredits} from '../services/creditService.ts';
-import {offerNextWaitlistedSeat} from '../services/invitationService.ts';
+import {triggerPostWithdrawalHook} from '../services/lifecycleEngineService.ts';
 import {roundCredits} from '../utils/creditCalculator.ts';
 import {
   APPROVED_REGISTRATION_STATUSES,
@@ -520,9 +520,9 @@ export async function cancelStudentRegistration(
 
   if (wasApproved) {
     try {
-      await offerNextWaitlistedSeat({eventId: event._id});
+      await triggerPostWithdrawalHook(event._id);
     } catch {
-      // Do not fail cancellation if waitlist promotion encounters an unavailable model in legacy tests
+      // Do not fail cancellation if waitlist/task hooks encounter unavailable models in legacy tests
     }
   }
 

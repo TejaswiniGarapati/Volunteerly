@@ -34,6 +34,7 @@ export interface ServerConfig {
     apiKey: string;
     mcaResourceId: string;
   };
+  automationCronSecret: string;
 }
 
 export const env: ServerConfig = {
@@ -68,6 +69,7 @@ export const env: ServerConfig = {
     apiKey: process.env.DATA_GOV_IN_API_KEY?.trim() || '',
     mcaResourceId: process.env.DATA_GOV_IN_MCA_RESOURCE_ID?.trim() || '',
   },
+  automationCronSecret: process.env.AUTOMATION_CRON_SECRET?.trim() || '',
 };
 
 export function getCertificateSigningSecretEnv(): string {

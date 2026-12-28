@@ -18,7 +18,10 @@ export type NotificationType =
   | 'waitlist'
   | 'reminder'
   | 'safety'
-  | 'shortage';
+  | 'shortage'
+  | 'nearby'
+  | 'feedback'
+  | 'urgent';
 
 export interface INotification extends Document {
   recipientUserId: mongoose.Types.ObjectId;
@@ -73,6 +76,9 @@ const notificationSchema = new Schema<INotification>(
         'reminder',
         'safety',
         'shortage',
+        'nearby',
+        'feedback',
+        'urgent',
       ],
       required: true,
     },

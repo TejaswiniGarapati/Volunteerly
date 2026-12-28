@@ -14,6 +14,12 @@ export interface ITask extends Document {
   dueDate?: Date | null;
   completionNote?: string;
   completedAt?: Date | null;
+  requiredSkills?: string[];
+  autoAssigned?: boolean;
+  assignmentScore?: number | null;
+  assignmentReason?: string;
+  manualOverride?: boolean;
+  deadlineReminderSentAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -71,6 +77,34 @@ const taskSchema = new Schema<ITask>(
       maxlength: 500,
     },
     completedAt: {
+      type: Date,
+      default: null,
+    },
+    requiredSkills: {
+      type: [String],
+      default: [],
+    },
+    autoAssigned: {
+      type: Boolean,
+      default: false,
+    },
+    assignmentScore: {
+      type: Number,
+      default: null,
+      min: 0,
+      max: 100,
+    },
+    assignmentReason: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 300,
+    },
+    manualOverride: {
+      type: Boolean,
+      default: false,
+    },
+    deadlineReminderSentAt: {
       type: Date,
       default: null,
     },

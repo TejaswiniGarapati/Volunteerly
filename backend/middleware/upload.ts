@@ -90,3 +90,79 @@ export const uploadMcaDatasetFile = multer({
     cb(null, true);
   },
 });
+
+const PROFILE_IMAGE_ALLOWED_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/pjpeg',
+  'image/png',
+  'image/x-png',
+  'image/webp',
+]);
+
+const PROFILE_IMAGE_ALLOWED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
+export const MAX_PROFILE_IMAGE_SIZE_BYTES = 3 * 1024 * 1024; // 3 MB
+
+/**
+ * Verifies real image file signatures (magic bytes) so renamed scripts/HTML/executables
+ * cannot bypass MIME or extension checks.
+ */
+export function validateImageMagicBytes(
+  buffer: Buffer
+): {valid: true; format: 'jpeg' | 'png' | 'webp'} | {valid: false; error: string} {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) {
+    return {valid: false, error: 'Image file is empty or corrupted.'};
+  }
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return {valid: true, format: 'jpeg'};
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return {valid: true, format: 'png'};
+  }
+  // WebP: RIFF....WEBP
+  if (
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return {valid: true, format: 'webp'};
+  }
+  return {
+    valid: false,
+    error: 'Invalid image content signature. Only real JPG, PNG, and WebP images are accepted.',
+  };
+}
+
+export const uploadProfileImage = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: MAX_PROFILE_IMAGE_SIZE_BYTES,
+    files: 1,
+  },
+  fileFilter: (_req, file, cb) => {
+    const mime = (file.mimetype || '').toLowerCase();
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const validMime = PROFILE_IMAGE_ALLOWED_MIME_TYPES.has(mime);
+    const validExt = PROFILE_IMAGE_ALLOWED_EXTENSIONS.has(ext);
+    if (!validMime || !validExt) {
+      const err = new Error(
+        `Unsupported image format (${file.mimetype || ext || 'unknown'}). Upload a JPG, JPEG, PNG, or WebP image (max 3 MB).`
+      ) as Error & {statusCode?: number};
+      err.statusCode = 400;
+      cb(err);
+      return;
+    }
+    cb(null, true);
+  },
+});
+

@@ -35,6 +35,7 @@ import {formatLocalDateKey, isValidDateKey} from '../utils/eventDays.ts';
 import {APPROVED_REGISTRATION_STATUSES} from '../utils/eventLifecycle.ts';
 import {DEFAULT_EVENT_TIMEZONE, normalizeEventTimezone} from '../utils/recruitmentTimeline.ts';
 import {optionalPlainString} from '../utils/sanitize.ts';
+import {triggerPostAttendanceVerificationHook} from '../services/lifecycleEngineService.ts';
 
 function isValidHttpUrl(value: string): boolean {
   try {
@@ -428,6 +429,7 @@ export async function confirmNgoQrCheckIn(
     res.status(result.status).json({success: false, error: result.error});
     return;
   }
+  await triggerPostAttendanceVerificationHook(result.attendance._id).catch(() => undefined);
   res.status(200).json({
     success: true,
     message: 'QR attendance verified and recorded.',

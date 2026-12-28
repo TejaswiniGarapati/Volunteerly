@@ -573,10 +573,16 @@ test('Phase 4: auto-invitations on publish prevent duplicates and skip ineligibl
     assert.equal(h.invitations[0].status, 'unanswered');
     assert.ok(Number(h.invitations[0].matchScore) > 0);
     assert.ok((h.invitations[0].matchReasons as string[]).length > 0);
-    // Phase 5 dispatches an in-app invitation notification for the invited student
-    assert.equal(h.notifications.length, 1);
-    assert.equal(h.notifications[0].type, 'invitation');
-    assert.equal(String(h.notifications[0].recipientUserId), String(eligibleId));
+    // Phase 5 dispatches an in-app invitation notification for the invited student,
+    // and strict scheduling also sends an Applications Opened notification to the NGO
+    const inviteNotifications = h.notifications.filter((n) => n.type === 'invitation');
+    assert.equal(inviteNotifications.length, 1);
+    assert.equal(String(inviteNotifications[0].recipientUserId), String(eligibleId));
+    assert.ok(
+      h.notifications.some(
+        (n) => String(n.title).startsWith('Applications Opened:') && String(n.recipientUserId) === String(ngoId)
+      )
+    );
 
     // Running another round skips duplicates
     const round2 = await generateInvitationsForEvent({

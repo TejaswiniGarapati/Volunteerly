@@ -116,6 +116,31 @@ export function StudentEventRecruitmentCard({
         )}
       </div>
 
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1.5 border-t border-border-subtle/70 font-mono tabular-nums text-[11px]">
+        <div>
+          <div className="font-sans text-ink-secondary">Apps Open</div>
+          <div className="text-ink-primary">{fmtDate(data.applicationOpenAt)}</div>
+        </div>
+        <div>
+          <div className="font-sans text-ink-secondary">Original Close</div>
+          <div className="text-ink-primary">
+            {fmtDate(data.originalApplicationCloseAt || data.applicationCloseAt)}
+          </div>
+        </div>
+        <div>
+          <div className="font-sans text-ink-secondary">Extended Close</div>
+          <div className="text-ink-primary">
+            {data.extendedApplicationCloseAt ? fmtDate(data.extendedApplicationCloseAt) : '—'}
+          </div>
+        </div>
+        <div>
+          <div className="font-sans text-ink-secondary">
+            Event Date ({data.eventTimezone})
+          </div>
+          <div className="text-ink-primary">{fmtDate(data.startDate)}</div>
+        </div>
+      </div>
+
       {data.isOutdoor && (
         <div className="p-2.5 rounded-md border border-amber-200 bg-amber-50/70 space-y-2">
           <div className="flex items-center gap-1.5 font-semibold text-amber-900">
@@ -371,7 +396,38 @@ export function NgoRecruitmentSafetyPanel({
             <div className="p-3 rounded-lg bg-canvas border border-border-subtle">
               <div className="text-ink-secondary">Extensions Used</div>
               <div className="text-sm font-semibold text-ink-primary tabular-nums">
-                {board.shortage.extensionCount} / {1 + board.shortage.adminApprovedExtensionAllowance}
+                {board.shortage.extensionCount} / 1
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div className="p-3 rounded-lg bg-canvas border border-border-subtle">
+              <div className="text-ink-secondary">Applications Open</div>
+              <div className="font-mono tabular-nums text-ink-primary">
+                {fmtDate(board.event.applicationOpenAt)}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg bg-canvas border border-border-subtle">
+              <div className="text-ink-secondary">Original Closing</div>
+              <div className="font-mono tabular-nums text-ink-primary">
+                {fmtDate(board.event.originalApplicationCloseAt || board.event.applicationCloseAt)}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg bg-canvas border border-border-subtle">
+              <div className="text-ink-secondary">Extended Closing</div>
+              <div className="font-mono tabular-nums text-ink-primary">
+                {board.event.extendedApplicationCloseAt
+                  ? fmtDate(board.event.extendedApplicationCloseAt)
+                  : '—'}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg bg-canvas border border-border-subtle">
+              <div className="text-ink-secondary">
+                Event Date ({board.event.eventTimezone})
+              </div>
+              <div className="font-mono tabular-nums text-ink-primary">
+                {fmtDate(board.event.startDate)}
               </div>
             </div>
           </div>
@@ -383,8 +439,8 @@ export function NgoRecruitmentSafetyPanel({
                 <span>
                   Shortage detected: {board.shortage.shortageCount} below minimum ({board.shortage.minVolunteers}).
                   {board.shortage.canSelfExtendTwoDays
-                    ? ' You can apply one default 2-day extension and auto-invite eligible students.'
-                    : ' Additional extensions require Admin approval.'}
+                    ? ' You may extend the application deadline exactly once by 2 calendar days.'
+                    : ' The single 2-calendar-day extension has already been used. No further extensions are permitted.'}
                 </span>
               </div>
               {board.shortage.canSelfExtendTwoDays && (
@@ -406,31 +462,6 @@ export function NgoRecruitmentSafetyPanel({
                   </button>
                 </div>
               )}
-            </div>
-          )}
-
-          {board.event.requiresAdminException && board.event.adminExceptionStatus !== 'approved' && (
-            <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-red-900 space-y-2">
-              <p className="font-medium">
-                Short-notice event (&lt;25 days): Admin schedule exception status is '{board.event.adminExceptionStatus}'.
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <input
-                  type="text"
-                  placeholder="Justification for admin exception..."
-                  value={exceptionReason}
-                  onChange={(e) => setExceptionReason(e.target.value)}
-                  className="flex-1 min-w-[200px] px-2.5 py-1.5 rounded border border-red-300 bg-white text-xs"
-                />
-                <button
-                  type="button"
-                  disabled={busy || exceptionReason.trim().length < 10}
-                  onClick={() => void handleRequestException()}
-                  className="px-3 py-1.5 rounded-lg bg-red-700 text-white font-medium cursor-pointer disabled:opacity-50"
-                >
-                  Request Exception
-                </button>
-              </div>
             </div>
           )}
 
@@ -722,14 +753,6 @@ export function AdminRecruitmentOversightPanel({token}: {token: string | null}) 
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void act(() => decideAdminScheduleExceptionApi(token, ex.id, 'approved', note))}
-                  className="px-2.5 py-1 rounded bg-sage text-white font-medium cursor-pointer"
-                >
-                  Approve
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
                   onClick={() => void act(() => decideAdminScheduleExceptionApi(token, ex.id, 'rejected', note))}
                   className="px-2.5 py-1 rounded bg-red-700 text-white font-medium cursor-pointer"
                 >
@@ -749,19 +772,55 @@ export function AdminRecruitmentOversightPanel({token}: {token: string | null}) 
               <div>
                 <div className="font-semibold text-ink-primary">{sh.title} ({sh.ngoName})</div>
                 <div className="text-ink-secondary tabular-nums">
-                  {sh.registeredCount} / min {sh.minVolunteers ?? '—'} (max {sh.maxVolunteers}) · Extensions: {sh.extensionCount}
+                  {sh.registeredCount} / min {sh.minVolunteers ?? '—'} (max {sh.maxVolunteers}) · Extensions: {sh.extensionCount} / 1
                 </div>
               </div>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void act(() => authorizeAdminExtraExtensionApi(token, sh.id, true, note))}
-                className="px-2.5 py-1 rounded border border-amber-300 bg-amber-50 text-amber-900 font-medium cursor-pointer"
-              >
-                Authorize +2 Days
-              </button>
+              {sh.extensionCount < 1 ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void act(() => authorizeAdminExtraExtensionApi(token, sh.id, true, note))}
+                  className="px-2.5 py-1 rounded border border-amber-300 bg-amber-50 text-amber-900 font-medium cursor-pointer"
+                >
+                  Apply +2 Days (Once)
+                </button>
+              ) : (
+                <span className="text-[11px] font-medium text-ink-secondary">Extension limit reached</span>
+              )}
             </div>
           ))}
+        </div>
+      )}
+
+      {data.monitoredEvents.length > 0 && (
+        <div className="space-y-2">
+          <h4 className="text-xs font-semibold uppercase tracking-wide text-ink-secondary">Event Scheduling Overview</h4>
+          <div className="overflow-x-auto">
+            <table className="w-full text-[11px] text-left border-collapse">
+              <thead>
+                <tr className="border-b border-border-subtle text-ink-secondary">
+                  <th className="py-1.5 pr-2">Event</th>
+                  <th className="py-1.5 pr-2">Mode</th>
+                  <th className="py-1.5 pr-2">Apps Open</th>
+                  <th className="py-1.5 pr-2">Original Close</th>
+                  <th className="py-1.5 pr-2">Extended Close</th>
+                  <th className="py-1.5">Event Date</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.monitoredEvents.slice(0, 12).map((ev) => (
+                  <tr key={ev.id} className="border-b border-border-subtle/50 font-mono tabular-nums">
+                    <td className="py-1.5 pr-2 font-sans font-medium text-ink-primary">{ev.title}</td>
+                    <td className="py-1.5 pr-2 font-sans">{ev.isRemote ? 'Online' : 'Offline'}</td>
+                    <td className="py-1.5 pr-2">{fmtDate(ev.applicationOpenAt)}</td>
+                    <td className="py-1.5 pr-2">{fmtDate(ev.originalApplicationCloseAt || ev.applicationCloseAt)}</td>
+                    <td className="py-1.5 pr-2">{ev.extendedApplicationCloseAt ? fmtDate(ev.extendedApplicationCloseAt) : '—'}</td>
+                    <td className="py-1.5">{fmtDate(ev.startDate)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 

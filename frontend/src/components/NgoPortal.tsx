@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import {useAuth} from '../context/AuthContext';
+import {useAutoRefresh} from '../hooks/useAutoRefresh';
 import {
   NgoAnalyticsSection,
   NgoImpactFeedbackSection,
@@ -25,6 +26,8 @@ import {
 import {NgoCertificateManagement} from './NgoCertificateManagement';
 import {NgoEngagementPanel} from './NgoEngagementPanel';
 import {NgoRecruitmentSafetyPanel} from './RecruitmentSafetyPanels';
+import {NgoAutomationSummaryCard} from './NgoAutomationSummaryCard';
+import {NgoEnhancementsPanel} from './NgoEnhancementsPanel';
 import {
   approveNgoRegistrationApi,
   createNgoEventApi,
@@ -145,9 +148,9 @@ function toDatetimeLocalValue(iso?: string | null): string {
 function defaultEventDates() {
   const now = Date.now();
   return {
-    deadline: toDatetimeLocalValue(new Date(now + 2 * 24 * 3600 * 1000).toISOString()),
-    start: toDatetimeLocalValue(new Date(now + 3 * 24 * 3600 * 1000).toISOString()),
-    end: toDatetimeLocalValue(new Date(now + 3 * 24 * 3600 * 1000 + 4 * 3600 * 1000).toISOString()),
+    deadline: toDatetimeLocalValue(new Date(now + 20 * 24 * 3600 * 1000).toISOString()),
+    start: toDatetimeLocalValue(new Date(now + 26 * 24 * 3600 * 1000).toISOString()),
+    end: toDatetimeLocalValue(new Date(now + 26 * 24 * 3600 * 1000 + 4 * 3600 * 1000).toISOString()),
   };
 }
 
@@ -230,7 +233,7 @@ export function NgoPortal() {
   const [cEventCity, setCEventCity] = useState(ngoProfile?.city || '');
   const [cEventArea, setCEventArea] = useState('');
   const [cEventPincode, setCEventPincode] = useState('');
-  const [cScheduleMode, setCScheduleMode] = useState<'enforced' | 'legacy'>('enforced');
+  const [cScheduleMode] = useState<'enforced'>('enforced');
   const [cCreditMode, setCCreditMode] = useState<CreditAwardMode>('per_event');
   const [cCreditsOffered, setCCreditsOffered] = useState('15');
   const [cMaxCredits, setCMaxCredits] = useState('15');
@@ -505,6 +508,38 @@ export function NgoPortal() {
     loadAttendance,
     loadEventCredits,
   ]);
+
+  const refreshActiveNgoView = useCallback(() => {
+    if (user?.role !== 'ngo') return;
+    void loadEvents();
+    if (section === 'manage' && selectedEventId) {
+      void loadSelectedEventDetail(selectedEventId);
+      void loadEventCredits(selectedEventId);
+      if (manageTab === 'applicants') {
+        void loadApplicants(selectedEventId);
+      } else if (manageTab === 'tasks') {
+        void loadTasksAndPool(selectedEventId);
+      } else if (manageTab === 'attendance') {
+        void loadAttendance(selectedEventId);
+      }
+    }
+  }, [
+    user?.role,
+    section,
+    selectedEventId,
+    manageTab,
+    loadEvents,
+    loadSelectedEventDetail,
+    loadEventCredits,
+    loadApplicants,
+    loadTasksAndPool,
+    loadAttendance,
+  ]);
+
+  useAutoRefresh(refreshActiveNgoView, {
+    enabled: user?.role === 'ngo',
+    intervalMs: 30_000,
+  });
 
   if (!user || user.role !== 'ngo') {
     return (
@@ -1746,15 +1781,12 @@ export function NgoPortal() {
                     />
                   </label>
                   <label className="block text-xs font-medium space-y-1">
-                    <span>Schedule Rule</span>
-                    <select
-                      value={cScheduleMode}
-                      onChange={(e) => setCScheduleMode(e.target.value as 'enforced' | 'legacy')}
-                      className="w-full px-2.5 py-1.5 text-xs bg-surface border border-border-subtle rounded-lg"
-                    >
-                      <option value="enforced">Auto 25d open / 20d close</option>
-                      <option value="legacy">Manual deadline</option>
-                    </select>
+                    <span>Schedule Policy (Enforced)</span>
+                    <div className="w-full px-2.5 py-1.5 text-[11px] bg-surface border border-border-subtle rounded-lg text-ink-secondary">
+                      {cIsRemote
+                        ? 'Online: ≥10 cal days advance'
+                        : 'Offline: ≥25 cal days · 20d open'}
+                    </div>
                   </label>
                   <label className="block text-xs font-medium space-y-1">
                     <span>City</span>
@@ -1901,6 +1933,41 @@ export function NgoPortal() {
                       Cancellation reason: {selectedEvent.cancellationReason}
                     </div>
                   )}
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-border-subtle text-xs">
+                    <div>
+                      <div className="text-ink-secondary">Applications Open</div>
+                      <div className="font-mono tabular-nums text-ink-primary">
+                        {formatDateShort(selectedEvent.applicationOpenAt || selectedEvent.publishedAt)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-ink-secondary">Original Closing</div>
+                      <div className="font-mono tabular-nums text-ink-primary">
+                        {formatDateShort(
+                          selectedEvent.originalApplicationCloseAt ||
+                            selectedEvent.applicationCloseAt ||
+                            selectedEvent.registrationDeadline
+                        )}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-ink-secondary">Extended Closing</div>
+                      <div className="font-mono tabular-nums text-ink-primary">
+                        {selectedEvent.extendedApplicationCloseAt
+                          ? formatDateShort(selectedEvent.extendedApplicationCloseAt)
+                          : '—'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-ink-secondary">
+                        Event Date ({selectedEvent.eventTimezone || 'Asia/Kolkata'})
+                      </div>
+                      <div className="font-mono tabular-nums text-ink-primary">
+                        {formatDateShort(selectedEvent.startDate)}
+                      </div>
+                    </div>
+                  </div>
 
                   {eventStats && (
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-border-subtle text-xs">
@@ -2324,6 +2391,15 @@ export function NgoPortal() {
                 {/* TAB 3: TASKS */}
                 {manageTab === 'tasks' && (
                   <div className="space-y-6">
+                    <NgoAutomationSummaryCard
+                      token={token}
+                      eventId={selectedEventId}
+                      eventImmutable={eventImmutable}
+                      onTasksChanged={() => {
+                        void loadTasksAndPool(selectedEventId);
+                        void loadSelectedEventDetail(selectedEventId);
+                      }}
+                    />
                     {!eventImmutable && (
                       <form
                         onSubmit={(e) => void handleCreateTask(e)}
@@ -3314,6 +3390,10 @@ export function NgoPortal() {
           </form>
         </div>
       )}
+
+      <div className="px-4 pb-8 sm:px-6 lg:px-8">
+        <NgoEnhancementsPanel token={token} />
+      </div>
     </div>
   );
 }

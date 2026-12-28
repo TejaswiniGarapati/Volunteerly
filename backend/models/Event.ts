@@ -24,6 +24,27 @@ export type RecruitmentStatus =
   | 'completed'
   | 'cancelled';
 
+export type EventLifecycleStage =
+  | 'draft'
+  | 'published'
+  | 'applications_open'
+  | 'applications_closed'
+  | 'selection'
+  | 'ongoing'
+  | 'completed'
+  | 'cancelled';
+
+export type EventAnomalySeverity = 'info' | 'warning' | 'critical';
+
+export interface IEventAutomationAnomaly {
+  code: string;
+  severity: EventAnomalySeverity;
+  message: string;
+  entityId?: string;
+  detectedAt: Date;
+  resolved?: boolean;
+}
+
 export type ApplicationScheduleMode = 'enforced' | 'legacy';
 export type AdminExceptionStatus = 'none' | 'pending' | 'approved' | 'rejected';
 export type EventSafetyDeclarationStatus =
@@ -50,6 +71,7 @@ export interface IEvent extends Document {
   endDate: Date;
   registrationDeadline: Date;
   maxVolunteers: number;
+  overflowBuffer?: number;
   minVolunteers?: number | null;
   registeredCount: number; // Tracks approved volunteer registrations only
   creditAwardMode: CreditAwardMode;
@@ -69,6 +91,8 @@ export interface IEvent extends Document {
   cancellationReason?: string;
   eventTimezone: string;
   applicationOpenAt?: Date | null;
+  originalApplicationCloseAt?: Date | null;
+  extendedApplicationCloseAt?: Date | null;
   applicationCloseAt?: Date | null;
   applicationScheduleMode: ApplicationScheduleMode;
   recruitmentStatus: RecruitmentStatus;
@@ -90,6 +114,14 @@ export interface IEvent extends Document {
   eventCity?: string;
   eventArea?: string;
   eventPincode?: string;
+  lifecycleStage?: EventLifecycleStage;
+  reminder24hSentAt?: Date | null;
+  feedbackRequestedAt?: Date | null;
+  impactDraftGeneratedAt?: Date | null;
+  nearbyNotificationsSentAt?: Date | null;
+  closureCompletedAt?: Date | null;
+  closureSteps?: Record<string, {status: string; completedAt?: Date | null; note?: string}>;
+  automationAnomalies?: IEventAutomationAnomaly[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -171,6 +203,12 @@ const eventSchema = new Schema<IEvent>(
       required: true,
       min: 1,
       max: 5000,
+    },
+    overflowBuffer: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 2000,
     },
     minVolunteers: {
       type: Number,
@@ -266,6 +304,14 @@ const eventSchema = new Schema<IEvent>(
       default: null,
       index: true,
     },
+    originalApplicationCloseAt: {
+      type: Date,
+      default: null,
+    },
+    extendedApplicationCloseAt: {
+      type: Date,
+      default: null,
+    },
     applicationCloseAt: {
       type: Date,
       default: null,
@@ -274,7 +320,7 @@ const eventSchema = new Schema<IEvent>(
     applicationScheduleMode: {
       type: String,
       enum: ['enforced', 'legacy'],
-      default: 'legacy',
+      default: 'enforced',
     },
     recruitmentStatus: {
       type: String,
@@ -386,6 +432,65 @@ const eventSchema = new Schema<IEvent>(
       trim: true,
       maxlength: 12,
     },
+    lifecycleStage: {
+      type: String,
+      enum: [
+        'draft',
+        'published',
+        'applications_open',
+        'applications_closed',
+        'selection',
+        'ongoing',
+        'completed',
+        'cancelled',
+      ],
+      default: 'draft',
+      index: true,
+    },
+    reminder24hSentAt: {
+      type: Date,
+      default: null,
+    },
+    feedbackRequestedAt: {
+      type: Date,
+      default: null,
+    },
+    impactDraftGeneratedAt: {
+      type: Date,
+      default: null,
+    },
+    nearbyNotificationsSentAt: {
+      type: Date,
+      default: null,
+    },
+    closureCompletedAt: {
+      type: Date,
+      default: null,
+    },
+    closureSteps: {
+      type: Schema.Types.Mixed,
+      default: {},
+    },
+    automationAnomalies: {
+      type: [
+        new Schema<IEventAutomationAnomaly>(
+          {
+            code: {type: String, required: true, trim: true, maxlength: 80},
+            severity: {
+              type: String,
+              enum: ['info', 'warning', 'critical'],
+              default: 'warning',
+            },
+            message: {type: String, required: true, trim: true, maxlength: 400},
+            entityId: {type: String, default: '', trim: true, maxlength: 80},
+            detectedAt: {type: Date, default: Date.now},
+            resolved: {type: Boolean, default: false},
+          },
+          {_id: false}
+        ),
+      ],
+      default: [],
+    },
   },
   {
     timestamps: true,
@@ -404,6 +509,26 @@ eventSchema.pre('validate', function () {
     this.invalidate(
       'registrationDeadline',
       'Registration deadline cannot be after the event end date.'
+    );
+  }
+  if (
+    this.originalApplicationCloseAt &&
+    this.endDate &&
+    this.originalApplicationCloseAt.getTime() > this.endDate.getTime()
+  ) {
+    this.invalidate(
+      'originalApplicationCloseAt',
+      'Original application closing date cannot be after the event end date.'
+    );
+  }
+  if (
+    this.extendedApplicationCloseAt &&
+    this.endDate &&
+    this.extendedApplicationCloseAt.getTime() > this.endDate.getTime()
+  ) {
+    this.invalidate(
+      'extendedApplicationCloseAt',
+      'Extended application closing date cannot be after the event end date.'
     );
   }
   if (

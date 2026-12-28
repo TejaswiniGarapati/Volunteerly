@@ -14,7 +14,10 @@ import {
   mailerGateway,
   sanitizeMailerError,
 } from './notificationService.ts';
-import {runRecruitmentAutomationSweep} from './recruitmentService.ts';
+import {
+  recoverStuckAutomationJobs,
+  runEventLifecycleEngineTick,
+} from './lifecycleEngineService.ts';
 
 export const DEFAULT_BATCH_SIZE = 10;
 export const DEFAULT_MIN_SEND_DELAY_MS = 150;
@@ -452,6 +455,9 @@ export function startNotificationWorker(options: {
 
   // Immediate startup recovery for interrupted jobs across Render restarts/sleep
   recoverStuckNotificationJobs().catch(() => undefined);
+  recoverStuckAutomationJobs()
+    .then(() => runEventLifecycleEngineTick({triggerSource: 'startup'}))
+    .catch(() => undefined);
 
   const intervalMs = options.intervalMs ?? DEFAULT_WORKER_INTERVAL_MS;
   const digestIntervalMs = options.digestIntervalMs ?? DEFAULT_DIGEST_INTERVAL_MS;
@@ -473,7 +479,7 @@ export function startNotificationWorker(options: {
     Promise.all([
       generatePendingDigests({frequency: 'daily'}),
       generatePendingDigests({frequency: 'weekly'}),
-      runRecruitmentAutomationSweep(),
+      runEventLifecycleEngineTick({triggerSource: 'interval'}),
     ])
       .catch(() => undefined)
       .finally(() => {

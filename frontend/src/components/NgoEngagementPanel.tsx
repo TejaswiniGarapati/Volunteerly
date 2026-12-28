@@ -842,8 +842,15 @@ export function NgoEngagementPanel({
                 </h3>
               </div>
               <p className="text-xs text-ink-secondary">
-                Current deadline: <span className="font-mono tabular-nums">{formatDateTime(event.registrationDeadline)}</span>
+                Current deadline: <span className="font-mono tabular-nums">{formatDateTime(event.extendedApplicationCloseAt || event.applicationCloseAt || event.registrationDeadline)}</span>
               </p>
+              {event.applicationScheduleMode !== 'legacy' && (
+                <p className="text-[11px] text-ink-secondary">
+                  {(event.extensionCount || 0) >= 1
+                    ? 'The single allowed 2-calendar-day extension has already been used.'
+                    : 'Permitted once: up to 2 calendar days beyond the current closing date (never past event start date).'}
+                </p>
+              )}
               <div>
                 <label
                   htmlFor="ngo-new-deadline"
@@ -856,14 +863,23 @@ export function NgoEngagementPanel({
                   type="datetime-local"
                   required
                   value={newDeadline}
-                  disabled={eventImmutable}
+                  disabled={
+                    eventImmutable ||
+                    (event.applicationScheduleMode !== 'legacy' &&
+                      (event.extensionCount || 0) >= 1)
+                  }
                   onChange={(e) => setNewDeadline(e.target.value)}
                   className="w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-xs font-mono tabular-nums"
                 />
               </div>
               <button
                 type="submit"
-                disabled={eventImmutable || savingDeadline}
+                disabled={
+                  eventImmutable ||
+                  savingDeadline ||
+                  (event.applicationScheduleMode !== 'legacy' &&
+                    (event.extensionCount || 0) >= 1)
+                }
                 className="w-full px-4 py-2 text-xs font-medium text-ink-primary border border-border-subtle bg-canvas rounded-lg hover:bg-surface-muted disabled:opacity-50 cursor-pointer"
               >
                 {savingDeadline ? 'Updating...' : 'Update Deadline'}

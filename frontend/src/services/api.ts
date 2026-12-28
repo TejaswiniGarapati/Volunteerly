@@ -860,6 +860,13 @@ export interface EventDto {
   completedAt?: string | null;
   cancelledAt?: string | null;
   cancellationReason?: string;
+  eventTimezone?: string;
+  applicationScheduleMode?: 'enforced' | 'legacy';
+  applicationOpenAt?: string | null;
+  originalApplicationCloseAt?: string | null;
+  extendedApplicationCloseAt?: string | null;
+  applicationCloseAt?: string | null;
+  extensionCount?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -1375,6 +1382,7 @@ export interface NgoEventPayload {
   endDate: string;
   registrationDeadline: string;
   maxVolunteers: number;
+  overflowBuffer?: number;
   minVolunteers?: number;
   creditAwardMode: CreditAwardMode;
   creditsOffered: number;
@@ -4042,11 +4050,17 @@ export async function downloadAdminPlatformImpactReportApi(
 
 export interface StudentEventRecruitmentDto {
   eventId: string;
+  isRemote?: boolean;
+  startDate?: string;
+  publishedAt?: string | null;
   eventTimezone: string;
   applicationScheduleMode: 'enforced' | 'legacy';
   applicationOpenAt: string;
+  originalApplicationCloseAt?: string | null;
+  extendedApplicationCloseAt?: string | null;
   applicationCloseAt: string;
   windowDays: number;
+  minAdvanceDays?: number;
   msUntilOpen: number;
   msUntilClose: number;
   recruitmentStatus: string;
@@ -4130,9 +4144,13 @@ export interface NgoSelectionBoardDto {
   event: {
     id: string;
     title: string;
+    isRemote?: boolean;
+    publishedAt?: string | null;
     eventTimezone: string;
     applicationScheduleMode: string;
     applicationOpenAt: string | null;
+    originalApplicationCloseAt?: string | null;
+    extendedApplicationCloseAt?: string | null;
     applicationCloseAt: string;
     registrationDeadline: string;
     startDate: string;
@@ -4143,6 +4161,8 @@ export interface NgoSelectionBoardDto {
     isOverflow: boolean;
     extensionCount: number;
     adminApprovedExtensionAllowance: number;
+    minAdvanceDays?: number;
+    windowDays?: number;
     requiresAdminException: boolean;
     adminExceptionStatus: string;
     isOutdoor: boolean;
@@ -4347,9 +4367,14 @@ export interface AdminRecruitmentOversightDto {
     title: string;
     ngoName: string;
     status: string;
+    isRemote?: boolean;
     eventTimezone: string;
+    startDate?: string;
     applicationOpenAt: string | null;
+    originalApplicationCloseAt?: string | null;
+    extendedApplicationCloseAt?: string | null;
     applicationCloseAt: string;
+    extensionCount?: number;
     registeredCount: number;
     minVolunteers: number | null;
     maxVolunteers: number;
@@ -4444,8 +4469,425 @@ export async function reviewAdminSafetyDeclarationApi(
   return parseApiResponse(res);
 }
 
+export interface NgoEventAutomationSummaryDto {
+  eventId: string;
+  status: string;
+  lifecycleStage: string;
+  recruitmentStatus: string;
+  isRemote: boolean;
+  eventTimezone: string;
+  openSlots: number;
+  approvedCount: number;
+  pendingCount: number;
+  waitlistedCount: number;
+  isRecruitingShortage: boolean;
+  tasksTotal: number;
+  tasksAutoAssigned: number;
+  tasksCompleted: number;
+  verifiedAttendanceCount: number;
+  creditsIssuedCount: number;
+  certificatesIssuedCount: number;
+  feedbackSubmittedCount: number;
+  reminder24hSentAt: string | null;
+  feedbackRequestedAt: string | null;
+  impactDraftGeneratedAt: string | null;
+  impactReportStatus: string;
+  anomalies: Array<{
+    code: string;
+    severity: 'info' | 'warning' | 'critical';
+    message: string;
+    entityId?: string;
+    detectedAt: string;
+  }>;
+}
 
+export async function fetchNgoEventAutomationSummaryApi(
+  token: string | null,
+  eventId: string
+): Promise<{success: boolean; summary: NgoEventAutomationSummaryDto}> {
+  const res = await apiFetch(
+    `/api/ngo/events/${encodeURIComponent(eventId)}/automation-summary`,
+    {
+      headers: authHeaders(token),
+      credentials: 'include',
+    }
+  );
+  return parseApiResponse(res);
+}
 
+export async function autoAssignNgoEventTasksApi(
+  token: string | null,
+  eventId: string,
+  tasks: Array<{
+    title: string;
+    description?: string;
+    priority?: 'low' | 'medium' | 'high';
+    dueDate?: string | null;
+    requiredSkills?: string[];
+  }>
+): Promise<{
+  success: boolean;
+  message: string;
+  createdCount: number;
+  skippedCount: number;
+  assignments: Array<{
+    taskId: string;
+    title: string;
+    studentUserId: string;
+    score: number;
+    reason: string;
+  }>;
+  skipped: Array<{title: string; reason: string}>;
+}> {
+  const res = await apiFetch(
+    `/api/ngo/events/${encodeURIComponent(eventId)}/tasks/auto-assign`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify({tasks}),
+    }
+  );
+  return parseApiResponse(res);
+}
 
+export interface AdminAutomationStatusDto {
+  jobKey: string;
+  status: 'idle' | 'running' | 'succeeded' | 'failed';
+  lockedBy: string | null;
+  leaseUntil: string | null;
+  lastRunAt: string | null;
+  lastSucceededAt: string | null;
+  nextRunAt: string | null;
+  consecutiveFailures: number;
+  totalRuns: number;
+  lastTriggerSource: string | null;
+  lastDurationMs: number;
+  lastError: string;
+  lastSummary: Record<string, unknown>;
+  stageCounts: Record<string, number>;
+  notificationQueue: Record<string, number>;
+  openAnomalyCount: number;
+  anomalies: Array<{
+    eventId: string;
+    eventTitle: string;
+    eventStatus: string;
+    lifecycleStage: string;
+    code: string;
+    severity: 'info' | 'warning' | 'critical';
+    message: string;
+    entityId: string;
+    detectedAt: string;
+  }>;
+}
 
+export async function fetchAdminAutomationStatusApi(
+  token: string | null
+): Promise<{success: boolean; automation: AdminAutomationStatusDto}> {
+  const res = await apiFetch('/api/admin/automation/status', {
+    headers: authHeaders(token),
+    credentials: 'include',
+  });
+  return parseApiResponse(res);
+}
+
+export async function runAdminAutomationTickApi(
+  token: string | null,
+  force = false
+): Promise<{success: boolean; skipped: boolean; reason: string | null; summary: Record<string, unknown>}> {
+  const res = await apiFetch('/api/admin/automation/run', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+    body: JSON.stringify({force}),
+  });
+  return parseApiResponse(res);
+}
+
+export async function resolveAdminEventAnomalyApi(
+  token: string | null,
+  eventId: string,
+  payload: {code: string; entityId?: string; note?: string}
+): Promise<{success: boolean; resolvedCount: number}> {
+  const res = await apiFetch(
+    `/api/admin/automation/events/${encodeURIComponent(eventId)}/anomalies/resolve`,
+    {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify(payload),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+// ============================================================================
+// Platform Enhancement APIs (Verification, Effectiveness, Reliability, Media,
+// Nearby Discovery, Unified Notification Center & Admin Exception Queue)
+// ============================================================================
+
+export async function listNotifications(
+  token: string | null,
+  query: {type?: string; unreadOnly?: boolean; limit?: number} = {}
+): Promise<{
+  success: boolean;
+  notifications: Array<{
+    _id: string;
+    title: string;
+    message: string;
+    type: string;
+    isRead: boolean;
+    emailSent?: boolean;
+    createdAt: string;
+  }>;
+  unreadCount: number;
+}> {
+  const params = new URLSearchParams();
+  if (query.type) params.set('type', query.type);
+  if (query.unreadOnly) params.set('unreadOnly', 'true');
+  if (query.limit) params.set('limit', String(query.limit));
+  const res = await apiFetch(`/api/notifications${params.toString() ? `?${params}` : ''}`, {
+    headers: authHeaders(token),
+    credentials: 'include',
+  });
+  return parseApiResponse(res);
+}
+
+export async function markNotificationRead(token: string | null, id: string) {
+  const res = await apiFetch(`/api/notifications/${encodeURIComponent(id)}/read`, {
+    method: 'PATCH',
+    headers: authHeaders(token),
+    credentials: 'include',
+  });
+  return parseApiResponse(res);
+}
+
+export async function markAllNotificationsRead(token: string | null) {
+  const res = await apiFetch('/api/notifications/read-all', {
+    method: 'PATCH',
+    headers: authHeaders(token),
+    credentials: 'include',
+  });
+  return parseApiResponse(res);
+}
+
+export async function getNotificationPreferences(token: string | null): Promise<{
+  success: boolean;
+  preferences: {
+    pushEnabled?: boolean;
+    emailEnabled?: boolean;
+    nearbyEventsEnabled?: boolean;
+    nearbyRadiusKm?: number;
+    pausePromotional?: boolean;
+    mutedCategories?: string[];
+  };
+  hasPushSubscription: boolean;
+}> {
+  const res = await apiFetch('/api/notifications/preferences', {
+    headers: authHeaders(token),
+    credentials: 'include',
+  });
+  return parseApiResponse(res);
+}
+
+export async function updateNotificationPreferences(
+  token: string | null,
+  payload: Record<string, unknown>
+) {
+  const res = await apiFetch('/api/notifications/preferences', {
+    method: 'PATCH',
+    credentials: 'include',
+    headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+    body: JSON.stringify(payload),
+  });
+  return parseApiResponse(res);
+}
+
+export async function savePushSubscription(
+  token: string | null,
+  sub: {endpoint: string; keys?: {p256dh?: string; auth?: string}}
+) {
+  const res = await apiFetch('/api/notifications/push-subscription', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+    body: JSON.stringify(sub),
+  });
+  return parseApiResponse(res);
+}
+
+export async function removePushSubscription(token: string | null) {
+  const res = await apiFetch('/api/notifications/push-subscription', {
+    method: 'DELETE',
+    headers: authHeaders(token),
+    credentials: 'include',
+  });
+  return parseApiResponse(res);
+}
+
+async function uploadImageAsset(token: string | null, endpoint: string, file: File) {
+  const form = new FormData();
+  form.append('image', file);
+  const res = await apiFetch(endpoint, {
+    method: 'POST',
+    credentials: 'include',
+    headers: authHeaders(token),
+    body: form,
+  });
+  return parseApiResponse(res);
+}
+
+export async function uploadStudentAvatarApi(token: string | null, file: File) {
+  const res = (await uploadImageAsset(token, '/api/student/profile/image', file)) as {
+    profileImage: {url: string; thumbnailUrl: string};
+  };
+  return res.profileImage;
+}
+
+export async function removeStudentAvatarApi(token: string | null) {
+  const res = await apiFetch('/api/student/profile/image', {
+    method: 'DELETE',
+    headers: authHeaders(token),
+    credentials: 'include',
+  });
+  await parseApiResponse(res);
+}
+
+export async function uploadNgoLogoApi(token: string | null, file: File) {
+  const res = (await uploadImageAsset(token, '/api/ngo/profile/logo', file)) as {
+    logoImage: {url: string; thumbnailUrl: string};
+  };
+  return res.logoImage;
+}
+
+export async function removeNgoLogoApi(token: string | null) {
+  const res = await apiFetch('/api/ngo/profile/logo', {
+    method: 'DELETE',
+    headers: authHeaders(token),
+    credentials: 'include',
+  });
+  await parseApiResponse(res);
+}
+
+export async function uploadNgoHeadImageApi(token: string | null, file: File) {
+  const res = (await uploadImageAsset(token, '/api/ngo/profile/head-image', file)) as {
+    headProfileImage: {url: string; thumbnailUrl: string};
+  };
+  return res.headProfileImage;
+}
+
+export async function removeNgoHeadImageApi(token: string | null) {
+  const res = await apiFetch('/api/ngo/profile/head-image', {
+    method: 'DELETE',
+    headers: authHeaders(token),
+    credentials: 'include',
+  });
+  await parseApiResponse(res);
+}
+
+export async function fetchStudentVerificationStatusApi(token: string | null) {
+  const res = await apiFetch('/api/student/verification/status', {
+    headers: authHeaders(token),
+    credentials: 'include',
+  });
+  return parseApiResponse(res);
+}
+
+export async function submitStudentIdentityConsentApi(
+  token: string | null,
+  payload: {
+    method: 'masked_document' | 'authorized_provider' | 'alternative_review';
+    consentGiven: boolean;
+    providerReference?: string;
+    maskedLast4?: string;
+    notes?: string;
+  }
+) {
+  const res = await apiFetch('/api/student/verification/identity-consent', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+    body: JSON.stringify(payload),
+  });
+  return parseApiResponse(res);
+}
+
+export async function fetchStudentEffectivenessApi(token: string | null) {
+  const res = await apiFetch('/api/student/effectiveness', {
+    headers: authHeaders(token),
+    credentials: 'include',
+  });
+  return parseApiResponse(res);
+}
+
+export async function submitEffectivenessDisputeApi(
+  token: string | null,
+  payload: {dimension: 'reliability' | 'performance' | 'experience'; reason: string; evidenceNote?: string}
+) {
+  const res = await apiFetch('/api/student/effectiveness/dispute', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+    body: JSON.stringify(payload),
+  });
+  return parseApiResponse(res);
+}
+
+export async function fetchStudentNearbyEventsApi(token: string | null) {
+  const res = await apiFetch('/api/student/nearby-events', {
+    headers: authHeaders(token),
+    credentials: 'include',
+  });
+  return parseApiResponse(res);
+}
+
+export async function fetchNgoVerificationStatusApi(token: string | null) {
+  const res = await apiFetch('/api/ngo/verification/status', {
+    headers: authHeaders(token),
+    credentials: 'include',
+  });
+  return parseApiResponse(res);
+}
+
+export async function fetchNgoReliabilityApi(token: string | null) {
+  const res = await apiFetch('/api/ngo/reliability', {
+    headers: authHeaders(token),
+    credentials: 'include',
+  });
+  return parseApiResponse(res);
+}
+
+export async function fetchAdminUnifiedExceptionsApi(token: string | null) {
+  const res = await apiFetch('/api/admin/exceptions', {
+    headers: authHeaders(token),
+    credentials: 'include',
+  });
+  return parseApiResponse(res);
+}
+
+export async function updateAdminVerificationWorkflowStateApi(
+  token: string | null,
+  userId: string,
+  payload: {
+    nextState: string;
+    reason?: string;
+    expiresInDays?: number;
+    verifyIdentity?: boolean;
+    verifyCollege?: boolean;
+    verifyRegistration?: boolean;
+    verifySigningAuthority?: boolean;
+    signingAuthorityProofNote?: string;
+  }
+) {
+  const res = await apiFetch(
+    `/api/admin/verifications/${encodeURIComponent(userId)}/workflow-state`,
+    {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify(payload),
+    }
+  );
+  return parseApiResponse(res);
+}
 

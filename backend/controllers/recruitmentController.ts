@@ -17,8 +17,12 @@ import {
   APPROVED_REGISTRATION_STATUSES,
 } from '../utils/eventLifecycle.ts';
 import {
+  OFFLINE_APPLICATION_WINDOW_DAYS,
+  OFFLINE_MIN_ADVANCE_DAYS,
+  ONLINE_MIN_ADVANCE_DAYS,
   OUTDOOR_SAFETY_DISCLAIMER,
   OUTDOOR_SAFETY_POLICY_VERSION,
+  calendarDaysBetween,
   computeApplicationWindow,
   deriveRecruitmentStatus,
 } from '../utils/recruitmentTimeline.ts';
@@ -80,13 +84,26 @@ export async function getStudentEventRecruitmentInfo(
   const computed = computeApplicationWindow(
     new Date(event.startDate),
     event.eventTimezone,
-    now
+    event.publishedAt ? new Date(event.publishedAt) : now,
+    {
+      isRemote: Boolean(event.isRemote),
+      registrationDeadline: event.registrationDeadline,
+    }
   );
-  const openAt = event.applicationOpenAt || computed.applicationOpenAt;
-  const closeAt =
-    event.applicationScheduleMode === 'enforced'
-      ? event.registrationDeadline || event.applicationCloseAt || computed.applicationCloseAt
-      : event.registrationDeadline;
+  const openAt = event.applicationOpenAt || event.publishedAt || computed.applicationOpenAt;
+  const originalCloseAt =
+    event.originalApplicationCloseAt ||
+    event.applicationCloseAt ||
+    event.registrationDeadline ||
+    computed.originalApplicationCloseAt;
+  const extendedCloseAt = event.extendedApplicationCloseAt || null;
+  const closeAt = extendedCloseAt || event.applicationCloseAt || event.registrationDeadline;
+  const windowDays = event.isRemote
+    ? Math.max(
+        0,
+        calendarDaysBetween(new Date(openAt), new Date(originalCloseAt), event.eventTimezone)
+      )
+    : OFFLINE_APPLICATION_WINDOW_DAYS;
 
   const distance = estimateApproximateDistance({
     student: {
@@ -109,11 +126,17 @@ export async function getStudentEventRecruitmentInfo(
     success: true,
     recruitment: {
       eventId: String(event._id),
+      isRemote: Boolean(event.isRemote),
+      startDate: event.startDate,
+      publishedAt: event.publishedAt || null,
       eventTimezone: event.eventTimezone || computed.eventTimezone,
       applicationScheduleMode: event.applicationScheduleMode || 'legacy',
       applicationOpenAt: openAt,
+      originalApplicationCloseAt: originalCloseAt,
+      extendedApplicationCloseAt: extendedCloseAt,
       applicationCloseAt: closeAt,
-      windowDays: 5,
+      windowDays,
+      minAdvanceDays: event.isRemote ? ONLINE_MIN_ADVANCE_DAYS : OFFLINE_MIN_ADVANCE_DAYS,
       msUntilOpen: new Date(openAt).getTime() - now.getTime(),
       msUntilClose: new Date(closeAt).getTime() - now.getTime(),
       recruitmentStatus: deriveRecruitmentStatus({
@@ -121,6 +144,7 @@ export async function getStudentEventRecruitmentInfo(
         applicationScheduleMode: event.applicationScheduleMode,
         applicationOpenAt: openAt,
         applicationCloseAt: closeAt,
+        extendedApplicationCloseAt: extendedCloseAt,
         registrationDeadline: closeAt,
         registeredCount: event.registeredCount,
         maxVolunteers: event.maxVolunteers,
@@ -291,10 +315,20 @@ export async function getNgoEventSelectionBoard(
     event: {
       id: String(event._id),
       title: event.title,
+      isRemote: Boolean(event.isRemote),
+      publishedAt: event.publishedAt || null,
       eventTimezone: event.eventTimezone,
       applicationScheduleMode: event.applicationScheduleMode,
       applicationOpenAt: event.applicationOpenAt,
-      applicationCloseAt: event.applicationCloseAt || event.registrationDeadline,
+      originalApplicationCloseAt:
+        event.originalApplicationCloseAt ||
+        event.applicationCloseAt ||
+        event.registrationDeadline,
+      extendedApplicationCloseAt: event.extendedApplicationCloseAt || null,
+      applicationCloseAt:
+        event.extendedApplicationCloseAt ||
+        event.applicationCloseAt ||
+        event.registrationDeadline,
       registrationDeadline: event.registrationDeadline,
       startDate: event.startDate,
       minVolunteers: event.minVolunteers ?? null,
@@ -305,8 +339,21 @@ export async function getNgoEventSelectionBoard(
         regs.filter((r) => r.status === 'pending' || (APPROVED_REGISTRATION_STATUSES as readonly string[]).includes(String(r.status))).length >
         event.maxVolunteers,
       extensionCount: event.extensionCount || 0,
-      adminApprovedExtensionAllowance: event.adminApprovedExtensionAllowance || 0,
-      requiresAdminException: Boolean(event.requiresAdminException),
+      adminApprovedExtensionAllowance: 0,
+      minAdvanceDays: event.isRemote ? ONLINE_MIN_ADVANCE_DAYS : OFFLINE_MIN_ADVANCE_DAYS,
+      windowDays: event.isRemote
+        ? event.applicationOpenAt
+          ? Math.max(
+              0,
+              calendarDaysBetween(
+                new Date(event.applicationOpenAt),
+                new Date(event.originalApplicationCloseAt || event.registrationDeadline),
+                event.eventTimezone
+              )
+            )
+          : 0
+        : OFFLINE_APPLICATION_WINDOW_DAYS,
+      requiresAdminException: false,
       adminExceptionStatus: event.adminExceptionStatus || 'none',
       isOutdoor: Boolean(event.isOutdoor),
       safetyDeclarationStatus: event.safetyDeclarationStatus || 'not_required',
@@ -513,34 +560,13 @@ export async function requestNgoAdminException(
     res.status(403).json({success: false, error: 'Forbidden: you do not own this event.'});
     return;
   }
-  const reason = optionalPlainString(req.body?.reason).slice(0, 600);
-  if (reason.length < 10) {
-    res.status(400).json({
-      success: false,
-      error: 'Please provide a clear justification (at least 10 characters) for the exception request.',
-    });
-    return;
-  }
-  event.requiresAdminException = true;
-  event.adminExceptionStatus = 'pending';
-  event.adminExceptionReason = reason;
-  event.adminExceptionRequestedAt = new Date();
-  await event.save();
-
-  await AuditLog.create({
-    actorUserId: ngoUser._id,
-    actorRole: 'ngo',
-    action: 'NGO_SCHEDULE_EXCEPTION_REQUESTED',
-    targetUserId: ngoUser._id,
-    details: {eventId: String(event._id), reason},
-    ipAddress: req.ip || '',
-  }).catch(() => undefined);
-
-  res.status(200).json({
-    success: true,
-    message: 'Admin exception request submitted for review.',
-    event,
+  res.status(403).json({
+    success: false,
+    code: 'MANDATORY_SCHEDULE_POLICY',
+    error:
+      'Mandatory event scheduling rules cannot be bypassed via exception requests. Offline events must be created and published at least 25 calendar days before the event date, and online events at least 10 calendar days before.',
   });
+  return;
 }
 
 export async function getNgoOutdoorSafetyDeclaration(
@@ -830,11 +856,17 @@ export async function getAdminRecruitmentOversight(
     title: e.title,
     ngoName: ngoMap.get(String(e.ngoUserId)) || 'NGO',
     status: e.status,
+    isRemote: Boolean(e.isRemote),
     eventTimezone: e.eventTimezone || 'Asia/Kolkata',
     applicationScheduleMode: e.applicationScheduleMode || 'legacy',
     startDate: e.startDate,
+    publishedAt: e.publishedAt || null,
     applicationOpenAt: e.applicationOpenAt,
-    applicationCloseAt: e.applicationCloseAt || e.registrationDeadline,
+    originalApplicationCloseAt:
+      e.originalApplicationCloseAt || e.applicationCloseAt || e.registrationDeadline,
+    extendedApplicationCloseAt: e.extendedApplicationCloseAt || null,
+    applicationCloseAt:
+      e.extendedApplicationCloseAt || e.applicationCloseAt || e.registrationDeadline,
     registrationDeadline: e.registrationDeadline,
     minVolunteers: e.minVolunteers ?? null,
     maxVolunteers: e.maxVolunteers,
@@ -844,6 +876,7 @@ export async function getAdminRecruitmentOversight(
       applicationScheduleMode: e.applicationScheduleMode,
       applicationOpenAt: e.applicationOpenAt,
       applicationCloseAt: e.applicationCloseAt,
+      extendedApplicationCloseAt: e.extendedApplicationCloseAt,
       registrationDeadline: e.registrationDeadline,
       registeredCount: e.registeredCount,
       maxVolunteers: e.maxVolunteers,
@@ -855,7 +888,7 @@ export async function getAdminRecruitmentOversight(
     adminExceptionStatus: e.adminExceptionStatus || 'none',
     adminExceptionReason: e.adminExceptionReason || '',
     extensionCount: e.extensionCount || 0,
-    adminApprovedExtensionAllowance: e.adminApprovedExtensionAllowance || 0,
+    adminApprovedExtensionAllowance: 0,
     isRecruitingShortage: Boolean(e.isRecruitingShortage),
     isOutdoor: Boolean(e.isOutdoor),
     safetyDeclarationStatus: e.safetyDeclarationStatus || 'not_required',
@@ -917,6 +950,15 @@ export async function decideAdminScheduleException(
     res.status(404).json({success: false, error: 'Event not found.'});
     return;
   }
+  if (decision === 'approved') {
+    res.status(403).json({
+      success: false,
+      code: 'MANDATORY_SCHEDULE_POLICY',
+      error:
+        'Mandatory event scheduling rules cannot be bypassed. Offline events require at least 25 calendar days notice and online events require at least 10 calendar days notice.',
+    });
+    return;
+  }
   event.adminExceptionStatus = decision;
   event.adminExceptionDecisionNote = note;
   event.adminExceptionByUserId = adminUser._id;
@@ -936,7 +978,7 @@ export async function decideAdminScheduleException(
     recipientUserId: event.ngoUserId,
     event,
     type: 'event_update',
-    title: `Schedule Exception ${decision === 'approved' ? 'Approved' : 'Rejected'}: ${event.title}`,
+    title: `Schedule Exception Rejected: ${event.title}`,
     message: `Your short-notice event scheduling exception for '${event.title}' was ${decision}.${note ? ` Note: ${note}` : ''}`,
     deepLink: `/ngo/events/${event._id}`,
     dedupeKey: `admin-exc:${event._id}:${decision}`,
@@ -964,17 +1006,24 @@ export async function authorizeAdminExtraExtension(
     res.status(404).json({success: false, error: 'Event not found.'});
     return;
   }
+  // Strict policy: extensions beyond the single 2-calendar-day allowance are not permitted.
+  if ((event.extensionCount || 0) >= 1) {
+    res.status(403).json({
+      success: false,
+      code: 'EXTENSION_LIMIT_REACHED',
+      error:
+        'The application deadline can only be extended once by 2 calendar days. Additional extensions are not permitted under the mandatory scheduling policy.',
+    });
+    return;
+  }
   const applyNow = Boolean(req.body?.applyImmediately);
-  event.adminApprovedExtensionAllowance = (event.adminApprovedExtensionAllowance || 0) + 1;
-  await event.save();
-
   let extensionResult = null;
   if (applyNow) {
     const ext = await applyTwoDayDeadlineExtension({
       event,
       actorUserId: adminUser._id,
       actorRole: 'admin',
-      reason: optionalPlainString(req.body?.note).slice(0, 400) || 'Admin-approved extra 2-day extension',
+      reason: optionalPlainString(req.body?.note).slice(0, 400) || 'Admin-applied 2-calendar-day extension',
       ipAddress: req.ip || '',
     });
     if (!ext.ok) {

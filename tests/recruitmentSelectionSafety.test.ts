@@ -653,28 +653,35 @@ function fullSafetyResponses(overrides: Record<string, unknown> = {}) {
   };
 }
 
-test('Timeline utility computes exact 25d open / 20d close window across timezones and DST', () => {
+test('Timeline utility computes exact 25d advance / 20d open window across timezones and DST', () => {
   assert.equal(APPLICATION_OPEN_DAYS_BEFORE, 25);
-  assert.equal(APPLICATION_CLOSE_DAYS_BEFORE, 20);
+  assert.equal(APPLICATION_CLOSE_DAYS_BEFORE, 5);
   assert.equal(isValidIanaTimezone('Asia/Kolkata'), true);
   assert.equal(isValidIanaTimezone('America/New_York'), true);
   assert.equal(isValidIanaTimezone('Mars/Olympus_Mons'), false);
 
+  const pubIst = new Date('2027-06-05T09:00:00+05:30');
   const eventStartIst = new Date('2027-06-30T09:00:00+05:30');
-  const winIst = computeApplicationWindow(eventStartIst, 'Asia/Kolkata');
-  assert.equal(winIst.windowDays, 5);
-  assert.equal(winIst.applicationOpenAt.toISOString(), new Date('2027-06-05T09:00:00+05:30').toISOString());
-  assert.equal(winIst.applicationCloseAt.toISOString(), new Date('2027-06-10T09:00:00+05:30').toISOString());
+  const winIst = computeApplicationWindow(eventStartIst, 'Asia/Kolkata', pubIst, {isRemote: false});
+  assert.equal(winIst.windowDays, 20);
+  assert.equal(winIst.daysBeforeStart, 25);
+  assert.equal(winIst.requiresAdminException, false);
+  assert.equal(winIst.applicationOpenAt.toISOString(), pubIst.toISOString());
+  assert.equal(winIst.applicationCloseAt.toISOString(), new Date('2027-06-25T09:00:00+05:30').toISOString());
 
   // Crosses US spring-forward DST (March 14, 2027) in America/New_York
-  const eventStartDst = new Date('2027-03-20T14:00:00Z'); // 10:00 AM EDT
-  const winDst = computeApplicationWindow(eventStartDst, 'America/New_York');
-  assert.equal(winDst.windowDays, 5);
+  const pubDst = new Date('2027-03-01T15:00:00Z'); // 10:00 AM EST
+  const eventStartDst = new Date('2027-03-26T14:00:00Z'); // 10:00 AM EDT
+  const winDst = computeApplicationWindow(eventStartDst, 'America/New_York', pubDst, {isRemote: false});
+  assert.equal(winDst.windowDays, 20);
+  assert.equal(winDst.daysBeforeStart, 25);
+  assert.equal(winDst.applicationOpenAt.toISOString(), pubDst.toISOString());
+  assert.equal(winDst.applicationCloseAt.toISOString(), new Date('2027-03-21T14:00:00Z').toISOString());
   assert.ok(winDst.applicationOpenAt < winDst.applicationCloseAt);
   assert.ok(winDst.applicationCloseAt < eventStartDst);
 });
 
-test('Enforced <25d event blocks direct publish, supports draft -> exception -> admin approve -> publish', async () => {
+test('Offline <25d event rejects create/publish unconditionally and blocks exception/legacy bypass', async () => {
   const fx = await setupEnv();
   try {
     const startSoon = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000);
@@ -700,7 +707,7 @@ test('Enforced <25d event blocks direct publish, supports draft -> exception -> 
     });
     assert.equal(badTz.status, 400);
 
-    // Direct publish <25d ahead blocked on enforced mode
+    // Direct publish <25d ahead blocked unconditionally
     const blocked = await reqJson(fx.baseUrl, '/api/ngo/events', {
       method: 'POST',
       token: fx.tokens.ngo,
@@ -723,9 +730,9 @@ test('Enforced <25d event blocks direct publish, supports draft -> exception -> 
       },
     });
     assert.equal(blocked.status, 400);
-    assert.equal(blocked.json.code, 'ADMIN_EXCEPTION_REQUIRED');
+    assert.equal(blocked.json.code, 'OFFLINE_MIN_ADVANCE_REQUIRED');
 
-    // Save as draft succeeds
+    // Draft offline <25d ahead ALSO blocked unconditionally even with legacy mode hint
     const drafted = await reqJson(fx.baseUrl, '/api/ngo/events', {
       method: 'POST',
       token: fx.tokens.ngo,
@@ -735,7 +742,7 @@ test('Enforced <25d event blocks direct publish, supports draft -> exception -> 
         category: 'Health',
         location: 'Hyderabad',
         eventTimezone: 'Asia/Kolkata',
-        applicationScheduleMode: 'enforced',
+        applicationScheduleMode: 'legacy',
         startDate: startSoon.toISOString(),
         endDate: endSoon.toISOString(),
         registrationDeadline: deadlineSoon.toISOString(),
@@ -747,35 +754,54 @@ test('Enforced <25d event blocks direct publish, supports draft -> exception -> 
         status: 'draft',
       },
     });
-    assert.equal(drafted.status, 201);
-    const eventId = String((drafted.json.event as MemDoc)._id);
+    assert.equal(drafted.status, 400);
+    assert.equal(drafted.json.code, 'OFFLINE_MIN_ADVANCE_REQUIRED');
 
-    // Transition to published before admin exception fails
-    const earlyPub = await reqJson(fx.baseUrl, `/api/ngo/events/${eventId}/publish`, {
-      method: 'PATCH',
+    // Valid offline draft (>= 25 calendar days) succeeds and can be published
+    const startOk = new Date(Date.now() + 26 * 24 * 60 * 60 * 1000);
+    const endOk = new Date(startOk.getTime() + 4 * 60 * 60 * 1000);
+    const validDraft = await reqJson(fx.baseUrl, '/api/ngo/events', {
+      method: 'POST',
       token: fx.tokens.ngo,
-      body: {nextStatus: 'published'},
+      body: {
+        title: 'Compliant Relief Drive',
+        description: 'Scheduled at least 25 days in advance.',
+        category: 'Health',
+        location: 'Hyderabad',
+        eventTimezone: 'Asia/Kolkata',
+        startDate: startOk.toISOString(),
+        endDate: endOk.toISOString(),
+        registrationDeadline: new Date(Date.now() + 20 * 24 * 60 * 60 * 1000).toISOString(),
+        maxVolunteers: 20,
+        minVolunteers: 5,
+        creditAwardMode: 'per_event',
+        creditsOffered: 5,
+        maxCreditsPerEvent: 5,
+        status: 'draft',
+      },
     });
-    assert.equal(earlyPub.status, 403);
-    assert.equal(earlyPub.json.code, 'ADMIN_EXCEPTION_REQUIRED');
+    assert.equal(validDraft.status, 201);
+    const eventId = String((validDraft.json.event as MemDoc)._id);
 
-    // NGO requests admin exception
+    // Exception request route cannot bypass mandatory rules
     const reqEx = await reqJson(fx.baseUrl, `/api/ngo/events/${eventId}/request-exception`, {
       method: 'POST',
       token: fx.tokens.ngo,
-      body: {reason: 'Urgent community flooding response coordinated with district office.'},
+      body: {reason: 'Trying to request schedule exception bypass.'},
     });
-    assert.equal(reqEx.status, 200);
+    assert.equal(reqEx.status, 403);
+    assert.equal(reqEx.json.code, 'MANDATORY_SCHEDULE_POLICY');
 
-    // Admin approves exception
+    // Admin approve exception also blocked
     const appEx = await reqJson(fx.baseUrl, `/api/admin/events/${eventId}/schedule-exception`, {
       method: 'PATCH',
       token: fx.tokens.admin,
-      body: {decision: 'approved', note: 'Verified urgent civic request.'},
+      body: {decision: 'approved', note: 'Attempt bypass.'},
     });
-    assert.equal(appEx.status, 200);
+    assert.equal(appEx.status, 403);
+    assert.equal(appEx.json.code, 'MANDATORY_SCHEDULE_POLICY');
 
-    // Now NGO can publish
+    // Publishing the valid >=25d draft succeeds
     const pub = await reqJson(fx.baseUrl, `/api/ngo/events/${eventId}/publish`, {
       method: 'PATCH',
       token: fx.tokens.ngo,
@@ -1161,27 +1187,28 @@ test('Underflow 2-day extension, 2nd extension admin gate, beyond-startDate bloc
     assert.equal(ev1?.extensionCount, 1);
     assert.equal(
       new Date(ev1?.applicationCloseAt as Date).getTime(),
-      origClose.getTime() + 2 * 86_400_000
+      Math.floor(origClose.getTime() / 1000) * 1000 + 2 * 86_400_000
     );
 
-    // 2nd self extension blocked pending admin approval
+    // 2nd self extension blocked unconditionally under strict 1-extension rule
     const ext2Blocked = await reqJson(fx.baseUrl, `/api/ngo/events/${eventId}/extend-two-days`, {
       method: 'POST',
       token: fx.tokens.ngo,
       body: {reason: 'Need another extension.'},
     });
     assert.equal(ext2Blocked.status, 403);
-    assert.equal(ext2Blocked.json.code, 'ADMIN_APPROVAL_REQUIRED');
+    assert.equal(ext2Blocked.json.code, 'EXTENSION_LIMIT_REACHED');
 
-    // Admin authorizes extra extension and applies immediately
+    // Admin extra extension also blocked once the single 2-calendar-day extension has been used
     const adminExt = await reqJson(fx.baseUrl, `/api/admin/events/${eventId}/authorize-extension`, {
       method: 'POST',
       token: fx.tokens.admin,
-      body: {applyImmediately: true, note: 'Approved extra 48h recruitment window.'},
+      body: {applyImmediately: true, note: 'Attempt extra extension.'},
     });
-    assert.equal(adminExt.status, 200);
+    assert.equal(adminExt.status, 403);
+    assert.equal(adminExt.json.code, 'EXTENSION_LIMIT_REACHED');
     const ev2 = fx.stores.events.find((e) => String(e._id) === String(eventId));
-    assert.equal(ev2?.extensionCount, 2);
+    assert.equal(ev2?.extensionCount, 1);
 
     // Extension beyond event startDate is blocked
     const nearEventId = new mongoose.Types.ObjectId();

@@ -1,5 +1,9 @@
 import {Router} from 'express';
 import {
+  autoAssignNgoEventTasks,
+  getNgoEventAutomationSummaryController,
+} from '../controllers/automationController.ts';
+import {
   bulkIssueNgoEventCertificates,
   downloadNgoCertificatePdf,
   issueNgoCertificate,
@@ -65,7 +69,19 @@ import {
 } from '../controllers/recruitmentController.ts';
 import {asyncHandler} from '../middleware/asyncHandler.ts';
 import {requireAuth, requireRole} from '../middleware/auth.ts';
+import {
+  getMyNgoReliabilityProfile,
+  getNgoEventCandidatesEffectiveness,
+  getNgoVerificationStatus,
+} from '../controllers/enhancementController.ts';
+import {
+  deleteNgoHeadProfileImage,
+  deleteNgoLogoImage,
+  uploadNgoHeadProfileImage,
+  uploadNgoLogoImage,
+} from '../controllers/mediaController.ts';
 import {shortageInviteLimiter} from '../middleware/rateLimit.ts';
+import {uploadProfileImage} from '../middleware/upload.ts';
 
 const ngoRouter = Router();
 
@@ -113,9 +129,17 @@ ngoRouter.patch(
 );
 
 ngoRouter.post('/events/:eventId/tasks', asyncHandler(createNgoEventTask));
+ngoRouter.post(
+  '/events/:eventId/tasks/auto-assign',
+  asyncHandler(autoAssignNgoEventTasks)
+);
 ngoRouter.get('/events/:eventId/tasks', asyncHandler(listNgoEventTasks));
 ngoRouter.patch('/tasks/:taskId', asyncHandler(updateNgoTask));
 ngoRouter.delete('/tasks/:taskId', asyncHandler(deleteNgoTask));
+ngoRouter.get(
+  '/events/:eventId/automation-summary',
+  asyncHandler(getNgoEventAutomationSummaryController)
+);
 
 ngoRouter.get('/events/:eventId/attendance', asyncHandler(listNgoEventAttendance));
 ngoRouter.post('/events/:eventId/attendance', asyncHandler(markNgoEventAttendance));
@@ -193,4 +217,24 @@ ngoRouter.put(
   asyncHandler(submitNgoOutdoorSafetyDeclaration)
 );
 
+ngoRouter.post(
+  '/profile/logo',
+  uploadProfileImage.single('image'),
+  asyncHandler(uploadNgoLogoImage)
+);
+ngoRouter.delete('/profile/logo', asyncHandler(deleteNgoLogoImage));
+ngoRouter.post(
+  '/profile/head-image',
+  uploadProfileImage.single('image'),
+  asyncHandler(uploadNgoHeadProfileImage)
+);
+ngoRouter.delete('/profile/head-image', asyncHandler(deleteNgoHeadProfileImage));
+ngoRouter.get('/verification/status', asyncHandler(getNgoVerificationStatus));
+ngoRouter.get('/reliability', asyncHandler(getMyNgoReliabilityProfile));
+ngoRouter.get(
+  '/events/:eventId/candidates/effectiveness',
+  asyncHandler(getNgoEventCandidatesEffectiveness)
+);
+
 export default ngoRouter;
+

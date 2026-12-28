@@ -27,6 +27,7 @@ import {
   getNextWaitlistPosition,
   recordEventUpdate,
 } from '../services/invitationService.ts';
+import {notifyNearbyEligibleStudentsForEvent} from '../services/locationNotificationService.ts';
 import {evaluateEventMatchForStudent} from '../services/matchingService.ts';
 import {
   enqueueEmailForExistingNotification,
@@ -40,10 +41,15 @@ import {
   isOutdoorSafetyReadyForPublish,
 } from '../services/recruitmentService.ts';
 import {
-  computeApplicationWindow,
+  OFFLINE_APPLICATION_WINDOW_DAYS,
+  OFFLINE_MIN_ADVANCE_DAYS,
+  ONLINE_MIN_ADVANCE_DAYS,
+  addCalendarDaysInTimezone,
+  calendarDaysBetween,
   deriveRecruitmentStatus,
   isValidIanaTimezone,
   normalizeEventTimezone,
+  validateEventSchedulePolicy,
 } from '../utils/recruitmentTimeline.ts';
 import {roundCredits} from '../utils/creditCalculator.ts';
 import {
@@ -66,6 +72,10 @@ import {
 } from '../utils/eventLifecycle.ts';
 import {assertPlainString, optionalPlainString} from '../utils/sanitize.ts';
 import {runOptionalTransaction} from '../utils/transaction.ts';
+import {
+  triggerPostAttendanceVerificationHook,
+  triggerPostEventCompletionHook,
+} from '../services/lifecycleEngineService.ts';
 
 function parsePagination(query: Record<string, unknown>): {
   page: number;
@@ -514,12 +524,17 @@ export async function registerForEvent(
       success: false,
       code: 'APPLICATIONS_NOT_OPEN',
       applicationOpenAt: event.applicationOpenAt,
-      error: `Applications for this event open on ${new Date(event.applicationOpenAt).toUTCString()} (25 days before the event).`,
+      error: `Applications for this event open on ${new Date(event.applicationOpenAt).toUTCString()}.`,
     });
     return;
   }
 
-  if (now.getTime() > new Date(event.registrationDeadline).getTime()) {
+  const effectiveCloseDate = new Date(
+    event.extendedApplicationCloseAt ||
+      event.applicationCloseAt ||
+      event.registrationDeadline
+  );
+  if (now.getTime() > effectiveCloseDate.getTime()) {
     if (event.recruitmentStatus !== 'closed' && event.recruitmentStatus !== 'underflow') {
       event.recruitmentStatus =
         typeof event.minVolunteers === 'number' &&
@@ -528,11 +543,22 @@ export async function registerForEvent(
           ? 'underflow'
           : 'closed';
       await event.save().catch(() => undefined);
+      await notifyImportantVolunteeringUpdate({
+        recipientUserId: event.ngoUserId,
+        event,
+        type: 'event_update',
+        title: `Applications Closed: ${event.title}`,
+        message: `Applications for '${event.title}' closed automatically at the deadline.`,
+        deepLink: `/ngo/events/${event._id}`,
+        dedupeKey: `app-close:${event._id}:${event.extensionCount || 0}`,
+        now,
+      }).catch(() => undefined);
     }
     res.status(400).json({
       success: false,
       code: 'APPLICATIONS_CLOSED',
-      error: 'The registration deadline for this event has passed.',
+      applicationCloseAt: effectiveCloseDate,
+      error: 'The application deadline for this event has passed.',
     });
     return;
   }
@@ -588,11 +614,32 @@ export async function registerForEvent(
     }
   }
 
-  const isFull = event.registeredCount >= event.maxVolunteers;
+  const overflowBuffer = Math.max(0, Number(event.overflowBuffer || 0));
+  const hardApplicationCap = event.maxVolunteers + overflowBuffer;
+  const activeApplicationsCount = await Registration.countDocuments({
+    eventId: event._id,
+    status: {$in: ['pending', 'approved', 'waitlisted'] as unknown as RegistrationStatus[]},
+  });
+  const isCapacityFull = event.registeredCount >= event.maxVolunteers;
+  const isHardCapReached = overflowBuffer > 0
+    ? activeApplicationsCount >= hardApplicationCap
+    : isCapacityFull;
   const joinWaitlist = req.body?.joinWaitlist === true;
   const waitlistAvailable = event.waitlistEnabled !== false;
 
-  if (isFull && !(joinWaitlist && waitlistAvailable)) {
+  if (overflowBuffer > 0 && activeApplicationsCount >= hardApplicationCap) {
+    res.status(409).json({
+      success: false,
+      code: 'OVERFLOW_BUFFER_FULL',
+      maxVolunteers: event.maxVolunteers,
+      overflowBuffer,
+      hardApplicationCap,
+      error: `This event has reached its total application limit (${event.maxVolunteers} seats + ${overflowBuffer} overflow buffer = ${hardApplicationCap}).`,
+    });
+    return;
+  }
+
+  if (isCapacityFull && overflowBuffer === 0 && !(joinWaitlist && waitlistAvailable)) {
     res.status(409).json({
       success: false,
       code: 'EVENT_FULL',
@@ -602,7 +649,15 @@ export async function registerForEvent(
     return;
   }
 
-  const shouldWaitlist = isFull && joinWaitlist && waitlistAvailable;
+  const autoWaitlistFromOverflow =
+    (isCapacityFull || activeApplicationsCount >= event.maxVolunteers) &&
+    overflowBuffer > 0 &&
+    !isHardCapReached &&
+    waitlistAvailable;
+
+  const shouldWaitlist =
+    (isCapacityFull && joinWaitlist && waitlistAvailable) ||
+    autoWaitlistFromOverflow;
 
   const existing = await Registration.findOne({
     eventId: event._id,
@@ -812,6 +867,19 @@ export async function createNgoEvent(
     minVolunteers = parsedMin;
   }
 
+  let overflowBuffer = 0;
+  if (body.overflowBuffer !== undefined && body.overflowBuffer !== null && body.overflowBuffer !== '') {
+    const parsedBuffer = Number(body.overflowBuffer);
+    if (!Number.isInteger(parsedBuffer) || parsedBuffer < 0 || parsedBuffer > 2000) {
+      res.status(400).json({
+        success: false,
+        error: 'overflowBuffer must be an integer between 0 and 2000.',
+      });
+      return;
+    }
+    overflowBuffer = parsedBuffer;
+  }
+
   const eventTimezone =
     body.eventTimezone !== undefined && body.eventTimezone !== ''
       ? (() => {
@@ -825,26 +893,39 @@ export async function createNgoEvent(
         })()
       : normalizeEventTimezone(undefined);
 
-  const scheduleMode: 'enforced' | 'legacy' =
-    body.applicationScheduleMode === 'enforced' || body.enforceSchedulePolicy === true
-      ? 'enforced'
-      : 'legacy';
+  // Strict policy: all newly created events are always 'enforced' (no legacy bypass).
+  const scheduleMode: 'enforced' = 'enforced';
+  const now = new Date();
 
-  const windowInfo = computeApplicationWindow(startDate, eventTimezone, new Date());
   const isOutdoor = Boolean(body.isOutdoor === true || body.isOutdoor === 'true');
   const safetyInstructions = optionalPlainString(body.safetyInstructions).slice(0, 2500);
   const eventCity = optionalPlainString(body.eventCity).slice(0, 80);
   const eventArea = optionalPlainString(body.eventArea).slice(0, 120);
   const eventPincode = optionalPlainString(body.eventPincode).replace(/\D/g, '').slice(0, 6);
 
-  if (scheduleMode === 'enforced' && windowInfo.requiresAdminException && requestedStatus === 'published') {
+  // Offline events must ALWAYS be created and published >= 25 calendar days before startDate.
+  // Online events must be published >= 10 calendar days before startDate.
+  const shouldEnforceLeadTime = !isRemote || requestedStatus === 'published';
+  const policy = validateEventSchedulePolicy({
+    isRemote,
+    startDate,
+    endDate,
+    registrationDeadline,
+    eventTimezone,
+    now,
+    enforceLeadTime: shouldEnforceLeadTime,
+    enforceDeadlineRange: isRemote && requestedStatus === 'published',
+  });
+  if (!policy.valid) {
     res.status(400).json({
       success: false,
-      code: 'ADMIN_EXCEPTION_REQUIRED',
-      applicationOpenAt: windowInfo.applicationOpenAt,
-      applicationCloseAt: windowInfo.applicationCloseAt,
-      error:
-        'Events scheduled less than 25 days ahead must be saved as Draft to request an authorized Admin exception, or rescheduled at least 25 days in advance.',
+      code: policy.code,
+      minAdvanceDays: policy.minAdvanceDays,
+      daysBeforeStart: policy.daysBeforeStart,
+      eventTimezone: policy.eventTimezone,
+      applicationOpenAt: policy.applicationOpenAt,
+      originalApplicationCloseAt: policy.originalApplicationCloseAt,
+      error: policy.error,
     });
     return;
   }
@@ -859,8 +940,16 @@ export async function createNgoEvent(
     return;
   }
 
-  const effectiveDeadline =
-    scheduleMode === 'enforced' ? windowInfo.applicationCloseAt : registrationDeadline;
+  const isPublishedNow = requestedStatus === 'published';
+  const applicationOpenAt = isPublishedNow ? now : null;
+  const originalApplicationCloseAt = isPublishedNow
+    ? policy.originalApplicationCloseAt
+    : null;
+  const effectiveDeadline = isPublishedNow
+    ? policy.originalApplicationCloseAt
+    : isRemote
+      ? registrationDeadline
+      : addCalendarDaysInTimezone(now, OFFLINE_APPLICATION_WINDOW_DAYS, eventTimezone);
 
   const event = await Event.create({
     ngoUserId: ngoUser._id,
@@ -873,6 +962,7 @@ export async function createNgoEvent(
     endDate,
     registrationDeadline: effectiveDeadline,
     maxVolunteers,
+    overflowBuffer,
     minVolunteers,
     registeredCount: 0,
     creditAwardMode,
@@ -885,25 +975,28 @@ export async function createNgoEvent(
     waitlistEnabled,
     matchingConfig,
     status: requestedStatus,
-    publishedAt: requestedStatus === 'published' ? new Date() : null,
+    publishedAt: isPublishedNow ? now : null,
     eventTimezone,
-    applicationOpenAt: windowInfo.applicationOpenAt,
-    applicationCloseAt: scheduleMode === 'enforced' ? windowInfo.applicationCloseAt : registrationDeadline,
+    applicationOpenAt,
+    originalApplicationCloseAt,
+    extendedApplicationCloseAt: null,
+    applicationCloseAt: effectiveDeadline,
     applicationScheduleMode: scheduleMode,
     recruitmentStatus: deriveRecruitmentStatus({
       eventStatus: requestedStatus,
       applicationScheduleMode: scheduleMode,
-      applicationOpenAt: windowInfo.applicationOpenAt,
-      applicationCloseAt: scheduleMode === 'enforced' ? windowInfo.applicationCloseAt : registrationDeadline,
+      applicationOpenAt,
+      applicationCloseAt: effectiveDeadline,
+      extendedApplicationCloseAt: null,
       registrationDeadline: effectiveDeadline,
       registeredCount: 0,
       maxVolunteers,
       minVolunteers,
       extensionCount: 0,
+      now,
     }),
-    requiresAdminException: scheduleMode === 'enforced' && windowInfo.requiresAdminException,
-    adminExceptionStatus:
-      scheduleMode === 'enforced' && windowInfo.requiresAdminException ? 'pending' : 'none',
+    requiresAdminException: false,
+    adminExceptionStatus: 'none',
     isOutdoor,
     safetyDeclarationStatus: isOutdoor ? 'pending' : 'not_required',
     safetyInstructions,
@@ -921,6 +1014,11 @@ export async function createNgoEvent(
       eventId: String(event._id),
       title: event.title,
       status: event.status,
+      isRemote: event.isRemote,
+      eventTimezone: event.eventTimezone,
+      applicationScheduleMode: event.applicationScheduleMode,
+      applicationOpenAt: event.applicationOpenAt,
+      originalApplicationCloseAt: event.originalApplicationCloseAt,
       creditAwardMode: event.creditAwardMode,
       creditsOffered: event.creditsOffered,
       maxCreditsPerEvent: event.maxCreditsPerEvent,
@@ -930,6 +1028,19 @@ export async function createNgoEvent(
 
   let autoInvitedCount = 0;
   if (event.status === 'published') {
+    await notifyImportantVolunteeringUpdate({
+      recipientUserId: event.ngoUserId,
+      event,
+      type: 'event_update',
+      title: `Applications Opened: ${event.title}`,
+      message: event.isRemote
+        ? `Applications for your online event '${event.title}' are now open until ${new Date(effectiveDeadline).toUTCString()}.`
+        : `The ${OFFLINE_APPLICATION_WINDOW_DAYS}-day application window for '${event.title}' is now open until ${new Date(effectiveDeadline).toUTCString()}.`,
+      deepLink: `/ngo/events/${event._id}`,
+      dedupeKey: `app-open:${event._id}`,
+      now,
+    }).catch(() => undefined);
+
     try {
       const inviteRes = await generateInvitationsForEvent({
         event,
@@ -1088,6 +1199,31 @@ export async function updateNgoEvent(
     minVolunteers: event.minVolunteers ?? null,
   };
 
+  // Never allow downgrading from enforced to legacy via update
+  if (
+    'applicationScheduleMode' in body &&
+    body.applicationScheduleMode === 'legacy' &&
+    event.applicationScheduleMode !== 'legacy'
+  ) {
+    res.status(400).json({
+      success: false,
+      code: 'SCHEDULE_MODE_LOCKED',
+      error: 'Events cannot switch to legacy scheduling mode to bypass scheduling rules.',
+    });
+    return;
+  }
+
+  const now = new Date();
+  const isLegacyPublished =
+    event.applicationScheduleMode === 'legacy' &&
+    (event.status === 'published' || event.status === 'ongoing');
+
+  const prevIsRemote = Boolean(event.isRemote);
+  const prevStartDate = new Date(event.startDate);
+  const prevEndDate = new Date(event.endDate);
+  const prevDeadline = new Date(event.registrationDeadline);
+  const prevTimezone = normalizeEventTimezone(event.eventTimezone);
+
   if ('title' in body) event.title = assertPlainString(body.title, 'Event title');
   if ('description' in body) {
     event.description = assertPlainString(body.description, 'Event description');
@@ -1099,7 +1235,28 @@ export async function updateNgoEvent(
     event.location = assertPlainString(body.location, 'Event location');
   }
   if ('isRemote' in body) {
-    event.isRemote = Boolean(body.isRemote === true || body.isRemote === 'true');
+    const nextIsRemote = Boolean(body.isRemote === true || body.isRemote === 'true');
+    if (nextIsRemote !== prevIsRemote && event.status !== 'draft') {
+      res.status(400).json({
+        success: false,
+        code: 'EVENT_TYPE_CHANGE_NOT_ALLOWED_AFTER_PUBLISH',
+        error:
+          'Cannot switch an event between online and offline after publication. Create a new event instead so scheduling rules are preserved.',
+      });
+      return;
+    }
+    event.isRemote = nextIsRemote;
+  }
+  if ('eventTimezone' in body && body.eventTimezone !== undefined && body.eventTimezone !== '') {
+    const tz = optionalPlainString(body.eventTimezone);
+    if (!isValidIanaTimezone(tz)) {
+      res.status(400).json({
+        success: false,
+        error: `Invalid IANA eventTimezone '${tz}'.`,
+      });
+      return;
+    }
+    event.eventTimezone = tz;
   }
   if ('startDate' in body) {
     event.startDate = parseDateInput(body.startDate, 'Start date');
@@ -1107,7 +1264,8 @@ export async function updateNgoEvent(
   if ('endDate' in body) {
     event.endDate = parseDateInput(body.endDate, 'End date');
   }
-  if ('registrationDeadline' in body) {
+  const deadlineFieldTouched = 'registrationDeadline' in body;
+  if (deadlineFieldTouched) {
     event.registrationDeadline = parseDateInput(
       body.registrationDeadline,
       'Registration deadline'
@@ -1115,6 +1273,108 @@ export async function updateNgoEvent(
   }
   if ('maxVolunteers' in body) {
     event.maxVolunteers = Number(body.maxVolunteers);
+  }
+  if ('overflowBuffer' in body) {
+    const parsedBuffer = Number(body.overflowBuffer ?? 0);
+    if (!Number.isInteger(parsedBuffer) || parsedBuffer < 0 || parsedBuffer > 2000) {
+      res.status(400).json({
+        success: false,
+        error: 'overflowBuffer must be an integer between 0 and 2000.',
+      });
+      return;
+    }
+    event.overflowBuffer = parsedBuffer;
+  }
+
+  const scheduleFieldsTouched =
+    Boolean(event.isRemote) !== prevIsRemote ||
+    new Date(event.startDate).getTime() !== prevStartDate.getTime() ||
+    new Date(event.endDate).getTime() !== prevEndDate.getTime() ||
+    new Date(event.registrationDeadline).getTime() !== prevDeadline.getTime() ||
+    normalizeEventTimezone(event.eventTimezone) !== prevTimezone;
+
+  if (scheduleFieldsTouched && !isLegacyPublished) {
+    const nextTz = normalizeEventTimezone(event.eventTimezone);
+    const isDraft = event.status === 'draft';
+    const refDate = isDraft
+      ? now
+      : event.publishedAt
+        ? new Date(event.publishedAt)
+        : event.applicationOpenAt
+          ? new Date(event.applicationOpenAt)
+          : now;
+    const minReq = event.isRemote ? ONLINE_MIN_ADVANCE_DAYS : OFFLINE_MIN_ADVANCE_DAYS;
+    const mustCheckLead = !event.isRemote || !isDraft;
+
+    if (mustCheckLead) {
+      const daysFromRef = calendarDaysBetween(refDate, event.startDate, nextTz);
+      if (daysFromRef < minReq) {
+        const typeLabel = event.isRemote ? 'Online' : 'Offline';
+        res.status(400).json({
+          success: false,
+          code: event.isRemote
+            ? 'ONLINE_MIN_ADVANCE_REQUIRED'
+            : 'OFFLINE_MIN_ADVANCE_REQUIRED',
+          minAdvanceDays: minReq,
+          daysBeforeStart: daysFromRef,
+          error: `${typeLabel} events must be scheduled at least ${minReq} calendar days before the event date (${nextTz}). Only ${daysFromRef} calendar day(s) remain from ${isDraft ? 'today' : 'publication'}.`,
+        });
+        return;
+      }
+    }
+
+    if (!isDraft && !event.isRemote) {
+      const currentEffectiveClose = new Date(
+        event.extendedApplicationCloseAt || event.applicationCloseAt || prevDeadline
+      );
+      if (
+        deadlineFieldTouched &&
+        new Date(event.registrationDeadline).getTime() !== currentEffectiveClose.getTime()
+      ) {
+        res.status(400).json({
+          success: false,
+          code: 'DEADLINE_LOCKED_BY_POLICY',
+          error:
+            'Offline event deadlines are locked to the 20-calendar-day application window. Use the one-time 2-calendar-day extension if applications are insufficient.',
+        });
+        return;
+      }
+      if (currentEffectiveClose.getTime() > new Date(event.startDate).getTime()) {
+        res.status(400).json({
+          success: false,
+          code: 'OFFLINE_MIN_ADVANCE_REQUIRED',
+          error:
+            'Cannot move the event start date earlier than the active application closing deadline.',
+        });
+        return;
+      }
+    }
+
+    if (!isDraft && event.isRemote) {
+      const openAt = event.applicationOpenAt ? new Date(event.applicationOpenAt) : refDate;
+      if (new Date(event.registrationDeadline).getTime() <= openAt.getTime()) {
+        res.status(400).json({
+          success: false,
+          code: 'INVALID_REGISTRATION_DEADLINE',
+          error:
+            'Online event registration deadline must be later than the application opening time.',
+        });
+        return;
+      }
+      if (new Date(event.registrationDeadline).getTime() > new Date(event.startDate).getTime()) {
+        res.status(400).json({
+          success: false,
+          code: 'INVALID_REGISTRATION_DEADLINE',
+          error:
+            'Online event registration deadline cannot be after the scheduled event start date.',
+        });
+        return;
+      }
+      event.applicationCloseAt = event.registrationDeadline;
+      if ((event.extensionCount || 0) === 0) {
+        event.originalApplicationCloseAt = event.registrationDeadline;
+      }
+    }
   }
   if ('minVolunteers' in body) {
     if (body.minVolunteers === null || body.minVolunteers === '') {
@@ -1386,20 +1646,31 @@ async function transitionOwnedEvent(
       skipInAppForIds: affectedStudentIds,
     }).catch(() => undefined);
   } else {
+    const now = new Date();
     if (nextStatus === 'published') {
-      if (
-        event.applicationScheduleMode === 'enforced' &&
-        event.requiresAdminException &&
-        event.adminExceptionStatus !== 'approved'
-      ) {
-        res.status(403).json({
+      // Strictly enforce scheduling rules for ALL newly published events (no legacy or exception bypass).
+      const policy = validateEventSchedulePolicy({
+        isRemote: Boolean(event.isRemote),
+        startDate: new Date(event.startDate),
+        endDate: new Date(event.endDate),
+        registrationDeadline: new Date(event.registrationDeadline),
+        eventTimezone: event.eventTimezone,
+        now,
+        enforceLeadTime: true,
+        enforceDeadlineRange: Boolean(event.isRemote),
+      });
+      if (!policy.valid) {
+        res.status(400).json({
           success: false,
-          code: 'ADMIN_EXCEPTION_REQUIRED',
-          error:
-            'This event is scheduled less than 25 days out and requires an approved Admin schedule exception before publishing.',
+          code: policy.code,
+          minAdvanceDays: policy.minAdvanceDays,
+          daysBeforeStart: policy.daysBeforeStart,
+          eventTimezone: policy.eventTimezone,
+          error: policy.error,
         });
         return;
       }
+
       const safetyCheck = await isOutdoorSafetyReadyForPublish(event);
       if (!safetyCheck.ready) {
         res.status(400).json({
@@ -1409,31 +1680,61 @@ async function transitionOwnedEvent(
         });
         return;
       }
+
+      event.applicationScheduleMode = 'enforced';
+      event.requiresAdminException = false;
+      event.adminExceptionStatus = 'none';
+      event.publishedAt = now;
+      event.applicationOpenAt = now;
+      event.originalApplicationCloseAt = policy.originalApplicationCloseAt;
+      event.extendedApplicationCloseAt = null;
+      event.applicationCloseAt = policy.originalApplicationCloseAt;
+      event.registrationDeadline = policy.originalApplicationCloseAt;
     }
     event.status = nextStatus;
     if (nextStatus === 'published') {
-      event.publishedAt = event.publishedAt || new Date();
       event.recruitmentStatus = deriveRecruitmentStatus({
         eventStatus: 'published',
-        applicationScheduleMode: event.applicationScheduleMode,
+        applicationScheduleMode: 'enforced',
         applicationOpenAt: event.applicationOpenAt,
         applicationCloseAt: event.applicationCloseAt,
+        extendedApplicationCloseAt: event.extendedApplicationCloseAt,
         registrationDeadline: event.registrationDeadline,
         registeredCount: event.registeredCount,
         maxVolunteers: event.maxVolunteers,
         minVolunteers: event.minVolunteers,
         extensionCount: event.extensionCount || 0,
+        now,
       });
+      event.lifecycleStage =
+        event.recruitmentStatus === 'open' ? 'applications_open' : 'published';
+    }
+    if (nextStatus === 'ongoing') {
+      event.lifecycleStage = 'ongoing';
     }
     if (nextStatus === 'completed') {
       event.completedAt = new Date();
       event.recruitmentStatus = 'completed';
+      event.lifecycleStage = 'completed';
     }
     await event.save();
   }
 
   let autoInvitedCount = 0;
   if (nextStatus === 'published') {
+    await notifyImportantVolunteeringUpdate({
+      recipientUserId: event.ngoUserId,
+      event,
+      type: 'event_update',
+      title: `Applications Opened: ${event.title}`,
+      message: event.isRemote
+        ? `Applications for your online event '${event.title}' are now open until ${new Date(event.registrationDeadline).toUTCString()}.`
+        : `The ${OFFLINE_APPLICATION_WINDOW_DAYS}-day application window for '${event.title}' is now open until ${new Date(event.registrationDeadline).toUTCString()}.`,
+      deepLink: `/ngo/events/${event._id}`,
+      dedupeKey: `app-open:${event._id}`,
+      now: event.publishedAt || new Date(),
+    }).catch(() => undefined);
+
     try {
       const inviteRes = await generateInvitationsForEvent({
         event,
@@ -1444,6 +1745,12 @@ async function transitionOwnedEvent(
     } catch {
       // Do not break event publishing in legacy mocked test environments
     }
+
+    await notifyNearbyEligibleStudentsForEvent(event, event.publishedAt || new Date()).catch(
+      () => undefined
+    );
+  } else if (nextStatus === 'completed') {
+    await triggerPostEventCompletionHook(event._id).catch(() => undefined);
   }
 
   await AuditLog.create({
@@ -2116,6 +2423,9 @@ export async function updateNgoTask(
     }
     reassigned = String(task.assignedToStudentId) !== newStudentId;
     task.assignedToStudentId = newStudentId as unknown as mongoose.Types.ObjectId;
+    if (reassigned) {
+      task.manualOverride = true;
+    }
   }
 
   if ('title' in body) task.title = assertPlainString(body.title, 'Task title');
@@ -2621,6 +2931,10 @@ export async function verifyNgoAttendance(
     attendance.verificationNotes = prevAttendanceState.verificationNotes;
     await attendance.save().catch(() => undefined);
     throw outcomeErr;
+  }
+
+  if (attendance.status === 'present') {
+    await triggerPostAttendanceVerificationHook(attendance._id).catch(() => undefined);
   }
 
   await AuditLog.create({
