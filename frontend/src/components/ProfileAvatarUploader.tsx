@@ -1,5 +1,5 @@
 import React, {useRef, useState} from 'react';
-import {Building2, Camera, Trash2, User, ZoomIn, Check, X} from 'lucide-react';
+import {Building2, Camera, Check, Trash2, User, X, ZoomIn} from 'lucide-react';
 
 interface ProfileAvatarUploaderProps {
   label: string;
@@ -16,7 +16,7 @@ const MAX_BYTES = 3 * 1024 * 1024;
 
 /**
  * Reusable profile photo / organization logo uploader with client-side preview,
- * HTML5 Canvas square crop + zoom + horizontal/vertical reposition, replace, and remove.
+ * HTML5 Canvas square crop + zoom + reposition, replace, and remove.
  */
 export const ProfileAvatarUploader: React.FC<ProfileAvatarUploaderProps> = ({
   label,
@@ -132,10 +132,10 @@ export const ProfileAvatarUploader: React.FC<ProfileAvatarUploaderProps> = ({
   const roundedClass = placeholderVariant === 'org' ? 'rounded-xl' : 'rounded-full';
 
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+    <div className="rounded-xl border border-border-subtle bg-surface p-4 min-w-0">
       <div className="flex flex-wrap items-center gap-4">
         <div
-          className={`relative h-16 w-16 shrink-0 overflow-hidden border border-slate-200 bg-slate-100 ${roundedClass} flex items-center justify-center`}
+          className={`relative h-16 w-16 shrink-0 overflow-hidden border border-border-subtle bg-surface-muted ${roundedClass} flex items-center justify-center`}
         >
           {currentImageUrl ? (
             <img
@@ -144,16 +144,16 @@ export const ProfileAvatarUploader: React.FC<ProfileAvatarUploaderProps> = ({
               className="h-full w-full object-cover"
             />
           ) : placeholderVariant === 'org' ? (
-            <Building2 className="h-7 w-7 text-slate-400" />
+            <Building2 className="h-7 w-7 text-ink-secondary" />
           ) : (
-            <User className="h-7 w-7 text-slate-400" />
+            <User className="h-7 w-7 text-ink-secondary" />
           )}
         </div>
 
         <div className="min-w-0 flex-1 space-y-1">
-          <h4 className="text-sm font-semibold text-slate-900">{label}</h4>
-          {subtitle && <p className="text-xs text-slate-500">{subtitle}</p>}
-          <div className="flex flex-wrap items-center gap-2 pt-1">
+          <h4 className="text-sm font-semibold text-ink-primary">{label}</h4>
+          {subtitle && <p className="text-xs text-ink-secondary">{subtitle}</p>}
+          <div className="flex flex-wrap items-center gap-2 pt-1.5">
             <input
               ref={inputRef}
               type="file"
@@ -165,7 +165,7 @@ export const ProfileAvatarUploader: React.FC<ProfileAvatarUploaderProps> = ({
               type="button"
               disabled={busy}
               onClick={() => inputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-canvas px-3 py-1.5 text-xs font-medium text-ink-primary hover:bg-surface-muted transition-colors disabled:opacity-50 cursor-pointer"
             >
               <Camera className="h-3.5 w-3.5" />
               {currentImageUrl ? 'Replace' : 'Upload Photo'}
@@ -174,8 +174,8 @@ export const ProfileAvatarUploader: React.FC<ProfileAvatarUploaderProps> = ({
               <button
                 type="button"
                 disabled={busy}
-                onClick={handleRemove}
-                className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                onClick={() => void handleRemove()}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-1.5 text-xs font-medium text-[#991B1B] hover:bg-[#FEE2E2] transition-colors disabled:opacity-50 cursor-pointer"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 Remove
@@ -186,11 +186,11 @@ export const ProfileAvatarUploader: React.FC<ProfileAvatarUploaderProps> = ({
       </div>
 
       {previewSrc && (
-        <div className="mt-4 space-y-3 rounded-lg border border-indigo-200 bg-indigo-50/50 p-3">
-          <p className="text-xs font-semibold text-slate-800">Crop & reposition preview</p>
+        <div className="mt-4 space-y-3 rounded-lg border border-border-subtle bg-canvas p-3">
+          <p className="text-xs font-semibold text-ink-primary">Crop &amp; reposition preview</p>
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
             <div
-              className={`relative h-32 w-32 shrink-0 overflow-hidden border-2 border-indigo-400 bg-white ${roundedClass}`}
+              className={`relative h-32 w-32 shrink-0 overflow-hidden border-2 border-sage bg-surface ${roundedClass}`}
             >
               <img
                 ref={imgRef}
@@ -203,10 +203,10 @@ export const ProfileAvatarUploader: React.FC<ProfileAvatarUploaderProps> = ({
                 }}
               />
             </div>
-            <div className="flex-1 space-y-2 text-xs text-slate-700">
+            <div className="flex-1 min-w-0 space-y-2 text-xs text-ink-secondary">
               <label className="flex items-center gap-2">
-                <ZoomIn className="h-3.5 w-3.5 text-slate-500" />
-                <span className="w-16">Zoom</span>
+                <ZoomIn className="h-3.5 w-3.5 text-ink-secondary shrink-0" />
+                <span className="w-16 shrink-0">Zoom</span>
                 <input
                   type="range"
                   min={1}
@@ -214,37 +214,37 @@ export const ProfileAvatarUploader: React.FC<ProfileAvatarUploaderProps> = ({
                   step={0.05}
                   value={zoom}
                   onChange={(e) => setZoom(Number(e.target.value))}
-                  className="flex-1"
+                  className="flex-1 accent-sage"
                 />
               </label>
               <label className="flex items-center gap-2">
-                <span className="w-20 pl-5">Horizontal</span>
+                <span className="w-20 pl-5 shrink-0">Horizontal</span>
                 <input
                   type="range"
                   min={-100}
                   max={100}
                   value={offsetX}
                   onChange={(e) => setOffsetX(Number(e.target.value))}
-                  className="flex-1"
+                  className="flex-1 accent-sage"
                 />
               </label>
               <label className="flex items-center gap-2">
-                <span className="w-20 pl-5">Vertical</span>
+                <span className="w-20 pl-5 shrink-0">Vertical</span>
                 <input
                   type="range"
                   min={-100}
                   max={100}
                   value={offsetY}
                   onChange={(e) => setOffsetY(Number(e.target.value))}
-                  className="flex-1"
+                  className="flex-1 accent-sage"
                 />
               </label>
-              <div className="flex items-center gap-2 pt-1">
+              <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={handleSaveCrop}
-                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                  onClick={() => void handleSaveCrop()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-sage px-3 py-1.5 text-xs font-medium text-white hover:bg-sage-hover transition-colors disabled:opacity-50 cursor-pointer"
                 >
                   <Check className="h-3.5 w-3.5" />
                   {busy ? 'Saving...' : 'Save Image'}
@@ -253,7 +253,7 @@ export const ProfileAvatarUploader: React.FC<ProfileAvatarUploaderProps> = ({
                   type="button"
                   disabled={busy}
                   onClick={() => setPreviewSrc(null)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-surface px-3 py-1.5 text-xs font-medium text-ink-primary hover:bg-surface-muted transition-colors cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                   Cancel
@@ -264,8 +264,16 @@ export const ProfileAvatarUploader: React.FC<ProfileAvatarUploaderProps> = ({
         </div>
       )}
 
-      {error && <p className="mt-2 text-xs text-rose-600">{error}</p>}
-      {message && <p className="mt-2 text-xs text-emerald-700">{message}</p>}
+      {error && (
+        <p className="mt-2.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-1.5 text-xs text-[#991B1B]">
+          {error}
+        </p>
+      )}
+      {message && (
+        <p className="mt-2.5 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] px-3 py-1.5 text-xs text-[#166534]">
+          {message}
+        </p>
+      )}
     </div>
   );
 };

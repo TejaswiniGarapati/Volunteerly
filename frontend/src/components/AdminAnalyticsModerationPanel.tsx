@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Download, QrCode, RefreshCw, ShieldAlert, ShieldCheck} from 'lucide-react';
 import {
   downloadAdminPlatformImpactReportApi,
@@ -19,6 +19,15 @@ import {HorizontalBarChart, KpiCard, MiniColumnTrendChart} from './AnalyticsChar
 export function AdminAnalyticsModerationPanel({token}: {token: string | null}) {
   const [analytics, setAnalytics] = useState<AdminPlatformAnalyticsDto | null>(null);
   const [impactReports, setImpactReports] = useState<AdminImpactReportItemDto[]>([]);
+  const [impactCounts, setImpactCounts] = useState<{
+    all: number;
+    reported: number;
+    verified: number;
+    rejected: number;
+  } | null>(null);
+  const [impactNoteDrafts, setImpactNoteDrafts] = useState<Record<string, string>>({});
+  const [impactBusyId, setImpactBusyId] = useState<string | null>(null);
+  const impactReqSeqRef = useRef(0);
   const [feedbackList, setFeedbackList] = useState<AdminFeedbackItemDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -33,6 +42,7 @@ export function AdminAnalyticsModerationPanel({token}: {token: string | null}) {
   const [feedbackFilter, setFeedbackFilter] = useState<'published' | 'flagged' | 'hidden' | ''>('');
 
   const load = useCallback(async () => {
+    const seq = ++impactReqSeqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -47,13 +57,19 @@ export function AdminAnalyticsModerationPanel({token}: {token: string | null}) {
         fetchAdminImpactReportsApi(token, impactFilter),
         fetchAdminFeedbackApi(token, feedbackFilter),
       ]);
+      if (seq !== impactReqSeqRef.current) return;
       setAnalytics(aRes.analytics);
-      setImpactReports(rRes.reports);
+      const strictFiltered = impactFilter
+        ? rRes.reports.filter((item) => item.verificationStatus === impactFilter)
+        : rRes.reports;
+      setImpactReports(strictFiltered);
+      if (rRes.counts) setImpactCounts(rRes.counts);
       setFeedbackList(fRes.feedback);
     } catch (err) {
+      if (seq !== impactReqSeqRef.current) return;
       setError(err instanceof Error ? err.message : 'Could not load platform analytics.');
     } finally {
-      setLoading(false);
+      if (seq === impactReqSeqRef.current) setLoading(false);
     }
   }, [token, from, to, category, status, eventId, impactFilter, feedbackFilter]);
 
@@ -76,17 +92,29 @@ export function AdminAnalyticsModerationPanel({token}: {token: string | null}) {
     }
   }
 
-  async function handleVerifyImpact(reportId: string, nextStatus: 'verified' | 'rejected') {
+  async function handleVerifyImpact(
+    reportId: string,
+    nextStatus: 'verified' | 'rejected' | 'reported'
+  ) {
     setError(null);
     setActionMsg(null);
+    setImpactBusyId(reportId);
     try {
       const res = await verifyAdminImpactReportApi(token, reportId, {
         verificationStatus: nextStatus,
+        verificationNote: (impactNoteDrafts[reportId] || '').trim() || undefined,
       });
       setActionMsg(res.message);
+      setImpactNoteDrafts((prev) => {
+        const next = {...prev};
+        delete next[reportId];
+        return next;
+      });
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Impact verification update failed.');
+    } finally {
+      setImpactBusyId(null);
     }
   }
 
@@ -229,45 +257,127 @@ export function AdminAnalyticsModerationPanel({token}: {token: string | null}) {
 
       <div className="bg-surface border border-border-subtle rounded-xl p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-ink-primary flex items-center gap-1.5">
-            <ShieldCheck className="w-4 h-4 text-sage" />
-            Social Impact Report Verification Queue
-          </h3>
-          <select value={impactFilter} onChange={(e) => setImpactFilter(e.target.value as 'reported' | 'verified' | 'rejected' | '')} className="rounded border border-border-subtle bg-canvas px-2 py-1 text-xs">
-            <option value="">All Statuses</option>
-            <option value="reported">Reported (Pending)</option>
-            <option value="verified">Verified</option>
-            <option value="rejected">Rejected</option>
+          <div>
+            <h3 className="text-sm font-semibold text-ink-primary flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4 text-sage" />
+              Social Impact Report Verification Queue
+            </h3>
+            <p className="text-[11px] text-ink-secondary mt-0.5">
+              Distinguishes organizer-reported submissions from independent admin verification and rejected records.
+            </p>
+          </div>
+          <select
+            aria-label="Filter impact reports by status"
+            value={impactFilter}
+            onChange={(e) => setImpactFilter(e.target.value as 'reported' | 'verified' | 'rejected' | '')}
+            className="rounded-lg border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-ink-primary"
+          >
+            <option value="">All Statuses{impactCounts ? ` (${impactCounts.all})` : ''}</option>
+            <option value="reported">Organizer Reported — Pending Review{impactCounts ? ` (${impactCounts.reported})` : ''}</option>
+            <option value="verified">Independently Admin Verified{impactCounts ? ` (${impactCounts.verified})` : ''}</option>
+            <option value="rejected">Rejected{impactCounts ? ` (${impactCounts.rejected})` : ''}</option>
           </select>
         </div>
         {impactReports.length === 0 ? (
-          <p className="text-xs text-ink-secondary">No impact reports match this filter.</p>
+          <p className="text-xs text-ink-secondary">No impact reports match this status filter.</p>
         ) : (
           <div className="space-y-3">
-            {impactReports.map((r) => (
-              <div key={r.id} className="rounded-lg border border-border-subtle bg-canvas p-4 space-y-2 text-xs">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <div className="font-semibold text-ink-primary">{r.eventTitle}</div>
-                    <div className="text-[11px] text-ink-secondary">
-                      {r.ngoName} · {r.category} · Verified: {r.verifiedVolunteers} volunteers ({r.verifiedHours}h) · Claimed beneficiaries: <strong className="tabular-nums">{r.beneficiariesReached}</strong>
+            {impactReports.map((r) => {
+              const isReported = r.verificationStatus === 'reported';
+              const isVerified = r.verificationStatus === 'verified';
+              const isRejected = r.verificationStatus === 'rejected';
+              const isBusy = impactBusyId === r.id;
+              return (
+                <div key={r.id} className="rounded-lg border border-border-subtle bg-canvas p-4 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-ink-primary">{r.eventTitle}</div>
+                      <div className="text-[11px] text-ink-secondary mt-0.5">
+                        {r.ngoName} · {r.category} · Verified attendance: {r.verifiedVolunteers} volunteers ({r.verifiedHours}h) · Claimed beneficiaries:{' '}
+                        <strong className="tabular-nums text-ink-primary">{r.beneficiariesReached}</strong>
+                      </div>
                     </div>
+                    <span
+                      className={`px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide rounded-full border whitespace-nowrap shrink-0 ${
+                        isVerified
+                          ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#166534]'
+                          : isRejected
+                            ? 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]'
+                            : 'border-[#FDE68A] bg-[#FEFCE8] text-[#854D0E]'
+                      }`}
+                    >
+                      {isVerified
+                        ? 'Admin Verified'
+                        : isRejected
+                          ? 'Rejected'
+                          : 'Organizer Reported · Pending'}
+                    </span>
                   </div>
-                  <span className="px-2 py-0.5 text-[10px] font-semibold uppercase rounded border border-border-subtle bg-surface">
-                    {r.verificationStatus}
-                  </span>
+                  <p className="text-ink-secondary leading-relaxed">{r.activitiesSummary}</p>
+                  {r.verificationNote && (
+                    <p className="text-[11px] text-ink-secondary bg-surface border border-border-subtle rounded-md px-2.5 py-1.5">
+                      <strong className="text-ink-primary">Reviewer note:</strong> {r.verificationNote}
+                      {r.verifiedAt ? ` · ${new Date(r.verifiedAt).toLocaleString()}` : ''}
+                    </p>
+                  )}
+
+                  {isReported && (
+                    <div className="space-y-2 pt-1 border-t border-border-subtle">
+                      <input
+                        type="text"
+                        maxLength={500}
+                        placeholder="Optional verification or rejection note..."
+                        value={impactNoteDrafts[r.id] || ''}
+                        onChange={(e) =>
+                          setImpactNoteDrafts((prev) => ({...prev, [r.id]: e.target.value}))
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs bg-surface border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
+                      />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleVerifyImpact(r.id, 'verified')}
+                          className="px-3 py-1.5 text-[11px] font-medium text-white bg-sage rounded-lg hover:bg-sage-hover disabled:opacity-50 cursor-pointer"
+                        >
+                          {isBusy ? 'Saving...' : 'Mark Independently Verified'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleVerifyImpact(r.id, 'rejected')}
+                          className="px-3 py-1.5 text-[11px] font-medium rounded-lg border border-[#FECACA] bg-[#FEF2F2] text-[#991B1B] hover:bg-[#FEE2E2] disabled:opacity-50 cursor-pointer"
+                        >
+                          Reject Report
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {isVerified && (
+                    <div className="pt-1 border-t border-border-subtle text-[11px] text-[#166534] font-medium">
+                      Independently verified{r.verifiedAt ? ` on ${new Date(r.verifiedAt).toLocaleDateString()}` : ''} — locked against contradictory changes.
+                    </div>
+                  )}
+
+                  {isRejected && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-border-subtle">
+                      <span className="text-[11px] text-[#991B1B] font-medium">
+                        Rejected{r.verifiedAt ? ` on ${new Date(r.verifiedAt).toLocaleDateString()}` : ''} — cannot be verified directly without reopening.
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleVerifyImpact(r.id, 'reported')}
+                        className="px-3 py-1 text-[11px] font-medium rounded-lg border border-border-subtle bg-surface text-ink-primary hover:bg-surface-muted disabled:opacity-50 cursor-pointer"
+                      >
+                        Reopen for Review
+                      </button>
+                    </div>
+                  )}
                 </div>
-                <p className="text-ink-secondary">{r.activitiesSummary}</p>
-                <div className="flex items-center gap-2 pt-1">
-                  <button type="button" onClick={() => void handleVerifyImpact(r.id, 'verified')} className="px-3 py-1 text-[11px] font-medium text-white bg-sage rounded hover:bg-sage-hover cursor-pointer">
-                    Mark Independently Verified
-                  </button>
-                  <button type="button" onClick={() => void handleVerifyImpact(r.id, 'rejected')} className="px-3 py-1 text-[11px] font-medium rounded border border-[#FECACA] bg-[#FEF2F2] text-[#991B1B] cursor-pointer">
-                    Reject
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

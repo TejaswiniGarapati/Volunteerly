@@ -1367,12 +1367,22 @@ export async function listAdminImpactReports(
   req: AuthenticatedRequest,
   res: Response
 ): Promise<void> {
-  const statusFilter = optionalPlainString(req.query.status);
+  const statusFilter = optionalPlainString(req.query.status).toLowerCase();
   const filter: Record<string, unknown> = {};
-  if (['reported', 'verified', 'rejected'].includes(statusFilter)) {
+  if (statusFilter === 'reported' || statusFilter === 'verified' || statusFilter === 'rejected') {
     filter.verificationStatus = statusFilter;
   }
-  const reports = await ImpactReport.find(filter).sort({updatedAt: -1}).limit(100).lean();
+  const [reports, allStatusCounts] = await Promise.all([
+    ImpactReport.find(filter).sort({updatedAt: -1}).limit(100).lean(),
+    ImpactReport.find({}).select('verificationStatus').lean().catch(() => []),
+  ]);
+  const counts = {all: 0, reported: 0, verified: 0, rejected: 0};
+  for (const row of allStatusCounts) {
+    counts.all += 1;
+    if (row.verificationStatus === 'reported') counts.reported += 1;
+    else if (row.verificationStatus === 'verified') counts.verified += 1;
+    else if (row.verificationStatus === 'rejected') counts.rejected += 1;
+  }
   const evIds = reports.map((r) => r.eventId);
   const ngoIds = reports.map((r) => r.ngoUserId);
   const [events, ngos, attendances] = await Promise.all([
@@ -1407,6 +1417,7 @@ export async function listAdminImpactReports(
 
   res.status(200).json({
     success: true,
+    counts,
     reports: reports.map((r) => ({
       id: String(r._id),
       eventId: String(r.eventId),
@@ -1440,11 +1451,11 @@ export async function verifyAdminImpactReport(
   }
   const nextStatus = optionalPlainString(
     req.body?.verificationStatus
-  ) as ImpactVerificationStatus;
-  if (nextStatus !== 'verified' && nextStatus !== 'rejected') {
+  ).toLowerCase() as ImpactVerificationStatus;
+  if (nextStatus !== 'verified' && nextStatus !== 'rejected' && nextStatus !== 'reported') {
     res.status(400).json({
       success: false,
-      error: "verificationStatus must be 'verified' or 'rejected'.",
+      error: "verificationStatus must be 'verified', 'rejected', or 'reported' (to reopen a rejected report).",
     });
     return;
   }
@@ -1454,10 +1465,43 @@ export async function verifyAdminImpactReport(
     res.status(404).json({success: false, error: 'Impact report not found.'});
     return;
   }
+
+  const currentStatus = report.verificationStatus;
+  if (currentStatus === nextStatus) {
+    res.status(409).json({
+      success: false,
+      code: 'DUPLICATE_STATUS_TRANSITION',
+      error: `Impact report is already '${currentStatus}'.`,
+    });
+    return;
+  }
+
+  const allowedTransitions: Record<ImpactVerificationStatus, ImpactVerificationStatus[]> = {
+    reported: ['verified', 'rejected'],
+    verified: [],
+    rejected: ['reported'],
+  };
+  if (!allowedTransitions[currentStatus]?.includes(nextStatus)) {
+    res.status(409).json({
+      success: false,
+      code: 'INVALID_STATUS_TRANSITION',
+      error:
+        currentStatus === 'verified'
+          ? 'This impact report has already been independently verified and cannot be contradicted or re-rejected.'
+          : "A rejected impact report must first be reopened to 'reported' before verification.",
+    });
+    return;
+  }
+
   report.verificationStatus = nextStatus;
   report.verificationNote = note;
-  report.verifiedByUserId = adminUser._id;
-  report.verifiedAt = new Date();
+  if (nextStatus === 'reported') {
+    report.verifiedByUserId = null;
+    report.verifiedAt = null;
+  } else {
+    report.verifiedByUserId = adminUser._id;
+    report.verifiedAt = new Date();
+  }
   await report.save();
 
   await AuditLog.create({
@@ -1468,6 +1512,7 @@ export async function verifyAdminImpactReport(
     details: {
       reportId: String(report._id),
       eventId: String(report.eventId),
+      previousStatus: currentStatus,
       status: nextStatus,
       note,
     },
@@ -1476,8 +1521,16 @@ export async function verifyAdminImpactReport(
 
   res.status(200).json({
     success: true,
-    message: `Impact report marked as '${nextStatus}'.`,
-    report: {id: String(report._id), verificationStatus: report.verificationStatus},
+    message:
+      nextStatus === 'reported'
+        ? 'Impact report reopened for pending review.'
+        : `Impact report marked as '${nextStatus}'.`,
+    report: {
+      id: String(report._id),
+      verificationStatus: report.verificationStatus,
+      verificationNote: report.verificationNote || '',
+      verifiedAt: report.verifiedAt || null,
+    },
   });
 }
 

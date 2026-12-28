@@ -156,13 +156,13 @@ export const NotificationCenterPanel: React.FC<NotificationCenterPanelProps> = (
   };
 
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+    <div className="rounded-xl border border-border-subtle bg-surface p-5 space-y-4 min-w-0">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Bell className="h-5 w-5 text-indigo-600" />
-          <h3 className="text-base font-semibold text-slate-900">Notification Center</h3>
+        <div className="flex items-center gap-2 min-w-0">
+          <Bell className="h-5 w-5 text-sage shrink-0" />
+          <h3 className="text-base font-semibold text-ink-primary">Notification Center</h3>
           {unreadCount > 0 && (
-            <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-xs font-semibold text-white">
+            <span className="rounded-md bg-sage px-2 py-0.5 text-xs font-semibold text-white">
               {unreadCount} unread
             </span>
           )}
@@ -171,15 +171,15 @@ export const NotificationCenterPanel: React.FC<NotificationCenterPanelProps> = (
           <button
             type="button"
             onClick={() => setShowPrefs((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-canvas px-3 py-1.5 text-xs font-medium text-ink-primary hover:bg-surface-muted transition-colors cursor-pointer"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
             Preferences
           </button>
           <button
             type="button"
-            onClick={handleMarkAll}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            onClick={() => void handleMarkAll()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-canvas px-3 py-1.5 text-xs font-medium text-ink-primary hover:bg-surface-muted transition-colors cursor-pointer"
           >
             <CheckCheck className="h-3.5 w-3.5" />
             Mark all read
@@ -188,45 +188,47 @@ export const NotificationCenterPanel: React.FC<NotificationCenterPanelProps> = (
       </div>
 
       {showPrefs && (
-        <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3 text-xs">
+        <div className="rounded-xl border border-border-subtle bg-canvas p-4 space-y-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-medium text-slate-800">Browser Push Alerts</span>
+            <span className="font-medium text-ink-primary">Browser Push Alerts</span>
             <button
               type="button"
-              onClick={handleToggleBrowserPush}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium ${
+              onClick={() => void handleToggleBrowserPush()}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition-colors cursor-pointer ${
                 prefs.pushEnabled
-                  ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                  : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                  ? 'bg-sage text-white hover:bg-sage-hover'
+                  : 'border border-border-subtle bg-surface text-ink-primary hover:bg-surface-muted'
               }`}
             >
               {prefs.pushEnabled ? <Bell className="h-3.5 w-3.5" /> : <BellOff className="h-3.5 w-3.5" />}
               {prefs.pushEnabled ? 'Push Enabled' : 'Enable Browser Push'}
             </button>
           </div>
-          <label className="flex items-center justify-between gap-2">
-            <span className="text-slate-700">Email notifications</span>
+          <label className="flex items-center justify-between gap-2 cursor-pointer">
+            <span className="text-ink-primary">Email notifications</span>
             <input
               type="checkbox"
               checked={prefs.emailEnabled}
               onChange={(e) => setPrefs((p) => ({...p, emailEnabled: e.target.checked}))}
+              className="accent-sage"
             />
           </label>
           {showNearbyControls && (
             <>
-              <label className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1 text-slate-700">
-                  <MapPin className="h-3.5 w-3.5 text-indigo-500" />
-                  Nearby event alerts (coarse location only, never shared)
+              <label className="flex items-center justify-between gap-2 cursor-pointer">
+                <span className="inline-flex items-center gap-1.5 text-ink-primary">
+                  <MapPin className="h-3.5 w-3.5 text-sage shrink-0" />
+                  <span>Nearby event alerts (coarse location only, never shared)</span>
                 </span>
                 <input
                   type="checkbox"
                   checked={prefs.nearbyEventsEnabled}
                   onChange={(e) => setPrefs((p) => ({...p, nearbyEventsEnabled: e.target.checked}))}
+                  className="accent-sage shrink-0"
                 />
               </label>
               <label className="flex items-center justify-between gap-2">
-                <span className="text-slate-700">Discovery radius (km)</span>
+                <span className="text-ink-primary">Discovery radius (km)</span>
                 <input
                   type="number"
                   min={1}
@@ -235,19 +237,19 @@ export const NotificationCenterPanel: React.FC<NotificationCenterPanelProps> = (
                   onChange={(e) =>
                     setPrefs((p) => ({...p, nearbyRadiusKm: Number(e.target.value || 25)}))
                   }
-                  className="w-20 rounded border border-slate-300 px-2 py-1 text-right"
+                  className="w-20 rounded-lg border border-border-subtle bg-surface px-2 py-1 text-right text-ink-primary focus:outline-none focus:border-sage"
                 />
               </label>
             </>
           )}
-          <div className="flex items-center justify-between gap-2 pt-1">
-            <span className="text-[11px] text-slate-500">
-              {statusMsg || 'Server-initiated background VAPID push requires VAPID keys on Render.'}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <span className="text-[11px] text-ink-secondary">
+              {statusMsg || 'Manage delivery channels and alert frequency.'}
             </span>
             <button
               type="button"
-              onClick={handleSavePrefs}
-              className="rounded-lg bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-700"
+              onClick={() => void handleSavePrefs()}
+              className="rounded-lg bg-sage px-3 py-1.5 font-medium text-white hover:bg-sage-hover transition-colors cursor-pointer"
             >
               Save
             </button>
@@ -261,58 +263,59 @@ export const NotificationCenterPanel: React.FC<NotificationCenterPanelProps> = (
             key={cat}
             type="button"
             onClick={() => setSelectedType(cat)}
-            className={`rounded-full px-2.5 py-1 text-[11px] font-medium capitalize transition ${
+            className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium capitalize transition-colors cursor-pointer ${
               selectedType === cat
-                ? 'bg-indigo-600 text-white'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                ? 'border-sage bg-sage text-white'
+                : 'border-border-subtle bg-canvas text-ink-secondary hover:bg-surface-muted hover:text-ink-primary'
             }`}
           >
             {cat}
           </button>
         ))}
-        <label className="ml-auto inline-flex items-center gap-1.5 text-xs text-slate-600">
+        <label className="sm:ml-auto inline-flex items-center gap-1.5 text-xs text-ink-secondary cursor-pointer">
           <input
             type="checkbox"
             checked={unreadOnly}
             onChange={(e) => setUnreadOnly(e.target.checked)}
+            className="accent-sage"
           />
           Unread only
         </label>
       </div>
 
-      <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+      <div className="divide-y divide-border-subtle rounded-xl border border-border-subtle overflow-hidden">
         {loading && items.length === 0 ? (
-          <p className="p-4 text-xs text-slate-500">Loading notifications...</p>
+          <p className="p-4 text-xs text-ink-secondary">Loading notifications...</p>
         ) : items.length === 0 ? (
-          <p className="p-4 text-xs text-slate-500">No notifications in this filter.</p>
+          <p className="p-4 text-xs text-ink-secondary">No notifications in this filter.</p>
         ) : (
           items.map((n) => (
             <div
               key={n._id}
-              className={`flex items-start justify-between gap-3 p-3 text-xs ${
-                n.isRead ? 'bg-white' : 'bg-indigo-50/40'
+              className={`flex flex-col sm:flex-row sm:items-start justify-between gap-3 p-3.5 text-xs ${
+                n.isRead ? 'bg-surface' : 'bg-[#F0FDF4]/60'
               }`}
             >
-              <div className="space-y-0.5">
-                <div className="flex items-center gap-2">
-                  <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-700">
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded border border-border-subtle bg-surface-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase text-ink-secondary">
                     {n.type}
                   </span>
-                  <span className="font-semibold text-slate-900">{n.title}</span>
+                  <span className="font-semibold text-ink-primary">{n.title}</span>
                   {n.emailSent && (
-                    <span className="text-[10px] text-emerald-700">Email sent</span>
+                    <span className="text-[10px] font-medium text-[#166534]">Email sent</span>
                   )}
                 </div>
-                <p className="text-slate-600">{n.message}</p>
-                <p className="text-[10px] text-slate-400">
+                <p className="text-ink-secondary break-words">{n.message}</p>
+                <p className="text-[10px] text-ink-secondary/80">
                   {new Date(n.createdAt).toLocaleString()}
                 </p>
               </div>
               {!n.isRead && (
                 <button
                   type="button"
-                  onClick={() => handleMarkRead(n._id)}
-                  className="shrink-0 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                  onClick={() => void handleMarkRead(n._id)}
+                  className="shrink-0 self-start rounded-lg border border-border-subtle bg-canvas px-2.5 py-1 text-[11px] font-medium text-ink-primary hover:bg-surface-muted transition-colors cursor-pointer"
                 >
                   Mark read
                 </button>

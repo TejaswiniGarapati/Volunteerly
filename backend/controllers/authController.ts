@@ -81,6 +81,7 @@ function serializeUser(user: IUser) {
     mustChangePassword: user.mustChangePassword,
     approvedAt: user.approvedAt || null,
     lastLoginAt: user.lastLoginAt || null,
+    profileImage: user.profileImage || null,
     createdAt: user.createdAt,
   };
 }

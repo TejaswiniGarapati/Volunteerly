@@ -93,6 +93,14 @@ const IMMUTABLE_STUDENT_PROFILE_FIELDS = [
   'totalCredits',
   'uniquePlatformId',
   'role',
+  'status',
+  'verificationState',
+  'verificationExpiresAt',
+  'verificationHistory',
+  'identityVerification',
+  'collegeVerificationStatus',
+  'collegeVerifiedAt',
+  'profileImage',
 ] as const;
 
 const ALLOWED_TASK_STATUSES = new Set<TaskStatus>([

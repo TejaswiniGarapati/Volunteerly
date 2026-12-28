@@ -28,6 +28,18 @@ export type AccountStatus =
   | 'rejected'
   | 'suspended';
 
+export interface ProfileImageAssetDto {
+  publicId?: string;
+  resourceType?: string;
+  format?: string;
+  url: string;
+  thumbnailUrl?: string;
+  bytes?: number;
+  width?: number;
+  height?: number;
+  uploadedAt?: string;
+}
+
 export interface AuthUser {
   id: string;
   email: string;
@@ -37,6 +49,7 @@ export interface AuthUser {
   mustChangePassword: boolean;
   approvedAt?: string | null;
   lastLoginAt?: string | null;
+  profileImage?: ProfileImageAssetDto | null;
   createdAt?: string;
 }
 
@@ -62,6 +75,9 @@ export interface StudentProfileDto {
   bio: string;
   documents: DocumentMetadata[];
   totalCredits: number;
+  profileImage?: ProfileImageAssetDto | null;
+  collegeVerificationStatus?: string;
+  collegeVerifiedAt?: string | null;
 }
 
 export interface NgoAdditionalRegistrationsDto {
@@ -92,6 +108,10 @@ export interface NgoProfileDto {
   certificateIssuanceAuthorized?: boolean;
   signatoryUpdatedAt?: string | null;
   missionStatement: string;
+  logoImage?: ProfileImageAssetDto | null;
+  headProfileImage?: ProfileImageAssetDto | null;
+  registrationVerificationStatus?: string;
+  signingAuthorityVerificationStatus?: string;
   documents: DocumentMetadata[];
 }
 
@@ -1340,6 +1360,9 @@ export interface NgoProfileUpdatePayload {
   contactPhone?: string;
   website?: string;
   address?: string;
+  city?: string;
+  state?: string;
+  district?: string;
   missionStatement?: string;
 }
 
@@ -4000,7 +4023,11 @@ export async function moderateAdminFeedbackApi(
 export async function fetchAdminImpactReportsApi(
   token: string | null,
   status?: 'reported' | 'verified' | 'rejected' | ''
-): Promise<{success: boolean; reports: AdminImpactReportItemDto[]}> {
+): Promise<{
+  success: boolean;
+  counts?: {all: number; reported: number; verified: number; rejected: number};
+  reports: AdminImpactReportItemDto[];
+}> {
   const qs = status ? `?status=${encodeURIComponent(status)}` : '';
   const res = await apiFetch(`/api/admin/impact-reports${qs}`, {
     method: 'GET',
@@ -4013,7 +4040,10 @@ export async function fetchAdminImpactReportsApi(
 export async function verifyAdminImpactReportApi(
   token: string | null,
   reportId: string,
-  payload: {verificationStatus: 'verified' | 'rejected'; verificationNote?: string}
+  payload: {
+    verificationStatus: 'verified' | 'rejected' | 'reported';
+    verificationNote?: string;
+  }
 ): Promise<{success: boolean; message: string}> {
   const res = await apiFetch(
     `/api/admin/impact-reports/${encodeURIComponent(reportId)}/verify`,

@@ -39,17 +39,55 @@ export async function getNgoProfile(
   });
 }
 
+const IMMUTABLE_NGO_PROFILE_FIELDS = [
+  'userId',
+  'organizationName',
+  'registrationNumber',
+  'registrationNumberNormalized',
+  'organizationType',
+  'registrationYear',
+  'registeringAuthority',
+  'incorporationDate',
+  'additionalRegistrations',
+  'certificateIssuanceAuthorized',
+  'documents',
+  'role',
+  'status',
+  'uniquePlatformId',
+  'verificationState',
+  'verificationExpiresAt',
+  'verificationHistory',
+  'identityVerification',
+  'registrationVerificationStatus',
+  'registrationVerifiedAt',
+  'signingAuthorityVerificationStatus',
+  'signingAuthorityVerifiedAt',
+  'signingAuthorityVerifiedByAdminId',
+  'logoImage',
+  'headProfileImage',
+] as const;
+
 export async function updateNgoProfile(
   req: AuthenticatedRequest,
   res: Response
 ): Promise<void> {
   const ngoUser = req.authUser!;
+  const body = (req.body || {}) as Record<string, unknown>;
+
+  for (const field of IMMUTABLE_NGO_PROFILE_FIELDS) {
+    if (field in body) {
+      throw createHttpError(
+        `Field '${field}' is verified/system-managed and cannot be modified by NGO self-service.`,
+        400
+      );
+    }
+  }
+
   const profile = await NgoProfile.findOne({userId: ngoUser._id});
   if (!profile) {
     throw createHttpError('NGO profile not found.', 404);
   }
 
-  const body = (req.body || {}) as Record<string, unknown>;
   const updatedFields: string[] = [];
 
   if (body.authorizedSignatoryName !== undefined) {
@@ -111,6 +149,9 @@ export async function updateNgoProfile(
     if (website.length > 200) {
       throw createHttpError('Website cannot exceed 200 characters.', 400);
     }
+    if (website && !/^https?:\/\//i.test(website)) {
+      throw createHttpError('Website URL must start with http:// or https://.', 400);
+    }
     profile.website = website;
     updatedFields.push('website');
   }
@@ -122,6 +163,33 @@ export async function updateNgoProfile(
     }
     profile.address = address;
     updatedFields.push('address');
+  }
+
+  if (body.city !== undefined) {
+    const city = optionalPlainString(body.city);
+    if (city.length > 80) {
+      throw createHttpError('City cannot exceed 80 characters.', 400);
+    }
+    profile.city = city;
+    updatedFields.push('city');
+  }
+
+  if (body.state !== undefined) {
+    const state = optionalPlainString(body.state);
+    if (state.length > 80) {
+      throw createHttpError('State cannot exceed 80 characters.', 400);
+    }
+    profile.state = state;
+    updatedFields.push('state');
+  }
+
+  if (body.district !== undefined) {
+    const district = optionalPlainString(body.district);
+    if (district.length > 80) {
+      throw createHttpError('District cannot exceed 80 characters.', 400);
+    }
+    profile.district = district;
+    updatedFields.push('district');
   }
 
   if (body.missionStatement !== undefined) {

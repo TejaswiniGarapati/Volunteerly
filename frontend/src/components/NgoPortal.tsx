@@ -2,6 +2,7 @@ import {useCallback, useEffect, useState, type FormEvent} from 'react';
 import {
   Award,
   BarChart3,
+  Bell,
   Building2,
   CalendarPlus,
   CheckCircle2,
@@ -27,7 +28,8 @@ import {NgoCertificateManagement} from './NgoCertificateManagement';
 import {NgoEngagementPanel} from './NgoEngagementPanel';
 import {NgoRecruitmentSafetyPanel} from './RecruitmentSafetyPanels';
 import {NgoAutomationSummaryCard} from './NgoAutomationSummaryCard';
-import {NgoEnhancementsPanel} from './NgoEnhancementsPanel';
+import {NgoProfileEnhancements, NgoReliabilityCard} from './NgoEnhancementsPanel';
+import {NotificationCenterPanel} from './NotificationCenterPanel';
 import {
   approveNgoRegistrationApi,
   createNgoEventApi,
@@ -67,6 +69,7 @@ type NgoTopSection =
   | 'events'
   | 'create'
   | 'certificates'
+  | 'notifications'
   | 'profile'
   | 'manage';
 type EventManageTab =
@@ -91,7 +94,8 @@ const MAIN_NAV: Array<{
   {id: 'events', label: 'Manage Events', icon: FolderKanban},
   {id: 'create', label: 'Create Event', icon: CalendarPlus},
   {id: 'certificates', label: 'Certificates', icon: FileCheck2},
-  {id: 'profile', label: 'Organization & Signatory', icon: Building2},
+  {id: 'notifications', label: 'Notifications', icon: Bell},
+  {id: 'profile', label: 'My Profile', icon: Building2},
 ];
 
 const MANAGE_TABS: Array<{
@@ -184,7 +188,16 @@ function formatLabel(value: string): string {
   return value.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-export function NgoPortal() {
+export function NgoPortal({
+  deepLinkTarget,
+}: {
+  deepLinkTarget?: {
+    tab?: string;
+    eventId?: string;
+    invitationId?: string;
+    seq: number;
+  } | null;
+} = {}) {
   const {token, user, profile, refreshSession} = useAuth();
   const ngoProfile = profile as NgoProfileDto | null;
 
@@ -318,6 +331,9 @@ export function NgoPortal() {
   const [pContactPhone, setPContactPhone] = useState(ngoProfile?.contactPhone || '');
   const [pWebsite, setPWebsite] = useState(ngoProfile?.website || '');
   const [pAddress, setPAddress] = useState(ngoProfile?.address || '');
+  const [pCity, setPCity] = useState(ngoProfile?.city || '');
+  const [pState, setPState] = useState(ngoProfile?.state || '');
+  const [pDistrict, setPDistrict] = useState(ngoProfile?.district || '');
   const [pMission, setPMission] = useState(ngoProfile?.missionStatement || '');
   const [savingProfile, setSavingProfile] = useState(false);
 
@@ -483,8 +499,31 @@ export function NgoPortal() {
     setPContactPhone(ngoProfile.contactPhone || '');
     setPWebsite(ngoProfile.website || '');
     setPAddress(ngoProfile.address || '');
+    setPCity(ngoProfile.city || '');
+    setPState(ngoProfile.state || '');
+    setPDistrict(ngoProfile.district || '');
     setPMission(ngoProfile.missionStatement || '');
   }, [ngoProfile]);
+
+  useEffect(() => {
+    if (!deepLinkTarget || user?.role !== 'ngo') return;
+    const validTabs: Array<Exclude<NgoTopSection, 'manage'>> = [
+      'dashboard',
+      'analytics',
+      'events',
+      'create',
+      'certificates',
+      'notifications',
+      'profile',
+    ];
+    if (
+      deepLinkTarget.tab &&
+      validTabs.includes(deepLinkTarget.tab as Exclude<NgoTopSection, 'manage'>)
+    ) {
+      setSection(deepLinkTarget.tab as NgoTopSection);
+      setMobileNavOpen(false);
+    }
+  }, [deepLinkTarget?.seq, deepLinkTarget, user?.role]);
 
   useEffect(() => {
     if (user?.role !== 'ngo' || section !== 'manage' || !selectedEventId) return;
@@ -903,6 +942,9 @@ export function NgoPortal() {
         contactPhone: pContactPhone.trim(),
         website: pWebsite.trim(),
         address: pAddress.trim(),
+        city: pCity.trim(),
+        state: pState.trim(),
+        district: pDistrict.trim(),
         missionStatement: pMission.trim(),
       });
       setBanner({type: 'success', text: res.message});
@@ -917,6 +959,28 @@ export function NgoPortal() {
     }
   };
 
+  const handleCancelNgoProfile = () => {
+    if (!ngoProfile) return;
+    setPSignatoryName(ngoProfile.authorizedSignatoryName || ngoProfile.contactPersonName || '');
+    setPSignatoryDesignation(
+      ngoProfile.authorizedSignatoryDesignation || 'Authorized Signatory'
+    );
+    setPContactName(ngoProfile.contactPersonName || '');
+    setPContactPhone(ngoProfile.contactPhone || '');
+    setPWebsite(ngoProfile.website || '');
+    setPAddress(ngoProfile.address || '');
+    setPCity(ngoProfile.city || '');
+    setPState(ngoProfile.state || '');
+    setPDistrict(ngoProfile.district || '');
+    setPMission(ngoProfile.missionStatement || '');
+    setBanner(null);
+  };
+
+  const ngoLogoUrl =
+    ngoProfile?.logoImage?.thumbnailUrl || ngoProfile?.logoImage?.url || null;
+  const ngoHeadUrl =
+    ngoProfile?.headProfileImage?.thumbnailUrl || ngoProfile?.headProfileImage?.url || null;
+
   const totalEventsCount = eventsPagination?.total ?? events.length;
   const activeEventsCount = events.filter(
     (e) => e.status === 'published' || e.status === 'ongoing'
@@ -929,7 +993,7 @@ export function NgoPortal() {
     selectedEvent?.status === 'completed' || selectedEvent?.status === 'cancelled';
 
   return (
-    <div className="flex flex-col lg:flex-row gap-6 lg:gap-8 items-start">
+    <div className="flex flex-col lg:flex-row gap-6 lg:gap-8 items-start overflow-x-hidden">
       {/* Mobile Header Bar */}
       <div className="w-full lg:hidden bg-surface border border-border-subtle rounded-xl px-4 py-3 flex items-center justify-between gap-4">
         <div className="min-w-0">
@@ -958,20 +1022,27 @@ export function NgoPortal() {
           mobileNavOpen ? 'block' : 'hidden'
         } lg:block w-full lg:w-64 shrink-0 bg-surface border border-border-subtle rounded-xl p-4 space-y-5`}
       >
-        <div className="pb-4 border-b border-border-subtle space-y-1">
-          <div className="text-xs text-ink-secondary">Verified NGO</div>
-          <div className="text-sm font-semibold text-ink-primary truncate">
-            {ngoProfile?.organizationName || user.email}
+        <div className="pb-4 border-b border-border-subtle flex items-center gap-3 min-w-0">
+          <div className="h-10 w-10 rounded-xl border border-border-subtle bg-surface-muted overflow-hidden flex items-center justify-center shrink-0">
+            {ngoLogoUrl ? (
+              <img
+                src={ngoLogoUrl}
+                alt={ngoProfile?.organizationName || 'Organization logo'}
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              <Building2 className="h-5 w-5 text-ink-secondary" />
+            )}
           </div>
-          <div className="text-xs font-mono text-ink-secondary tabular-nums">
-            {user.uniquePlatformId || user.email}
-          </div>
-          {ngoProfile?.city && (
-            <div className="text-xs text-ink-secondary">
-              {ngoProfile.city}
-              {ngoProfile.state ? `, ${ngoProfile.state}` : ''}
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-xs text-ink-secondary">Verified NGO</div>
+            <div className="text-sm font-semibold text-ink-primary truncate">
+              {ngoProfile?.organizationName || user.email}
             </div>
-          )}
+            <div className="text-xs font-mono text-ink-secondary tabular-nums truncate">
+              {user.uniquePlatformId || user.email}
+            </div>
+          </div>
         </div>
 
         <nav className="space-y-1" aria-label="NGO portal navigation">
@@ -1328,7 +1399,10 @@ export function NgoPortal() {
 
         {/* TOP-LEVEL ANALYTICS & REPORTS */}
         {section === 'analytics' && (
-          <NgoAnalyticsSection token={token} events={events} />
+          <div className="space-y-6 min-w-0">
+            <NgoAnalyticsSection token={token} events={events} />
+            <NgoReliabilityCard token={token} />
+          </div>
         )}
 
         {/* TOP-LEVEL CERTIFICATE MANAGEMENT */}
@@ -1339,17 +1413,85 @@ export function NgoPortal() {
           />
         )}
 
-        {/* ORGANIZATION & SIGNATORY SETTINGS */}
-        {section === 'profile' && (
-          <div className="space-y-6 max-w-3xl">
+        {/* TOP-LEVEL NOTIFICATIONS */}
+        {section === 'notifications' && (
+          <div className="space-y-6 min-w-0">
             <div>
-              <h1 className="text-2xl font-semibold text-ink-primary">
-                Organization &amp; Authorized Signatory
-              </h1>
+              <h1 className="text-2xl font-semibold text-ink-primary">Notifications</h1>
               <p className="text-sm text-ink-secondary mt-1">
-                Configure the authorized signatory captured on newly issued volunteer certificates and keep organization contact details current.
+                Monitor recruitment alerts, verification updates, attendance notices, and email
+                delivery preferences.
               </p>
             </div>
+            <NotificationCenterPanel token={token} />
+          </div>
+        )}
+
+        {/* MY PROFILE: ORGANIZATION & AUTHORIZED SIGNATORY */}
+        {section === 'profile' && (
+          <div className="space-y-6 max-w-4xl min-w-0">
+            <div>
+              <h1 className="text-2xl font-semibold text-ink-primary">My Profile</h1>
+              <p className="text-sm text-ink-secondary mt-1">
+                Manage your organization logo, head photo, contact details, location, and
+                authorized signatory information. Legal registration records remain locked.
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-border-subtle bg-surface p-5 flex flex-col sm:flex-row sm:items-center gap-4 min-w-0">
+              <div className="flex items-center gap-2 shrink-0">
+                <div className="h-16 w-16 rounded-xl border border-border-subtle bg-surface-muted overflow-hidden flex items-center justify-center">
+                  {ngoLogoUrl ? (
+                    <img
+                      src={ngoLogoUrl}
+                      alt={ngoProfile?.organizationName || 'Organization logo'}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <Building2 className="h-7 w-7 text-ink-secondary" />
+                  )}
+                </div>
+                {ngoHeadUrl && (
+                  <div className="h-12 w-12 rounded-full border border-border-subtle bg-surface-muted overflow-hidden">
+                    <img
+                      src={ngoHeadUrl}
+                      alt={ngoProfile?.authorizedSignatoryName || 'NGO head photo'}
+                      className="h-full w-full object-cover"
+                    />
+                  </div>
+                )}
+              </div>
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-lg font-semibold text-ink-primary truncate">
+                    {ngoProfile?.organizationName || user.email}
+                  </h2>
+                  <span className="rounded-md border border-border-subtle bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-primary">
+                    NGO Partner
+                  </span>
+                  <span className="rounded-md border border-[#BBF7D0] bg-[#F0FDF4] px-2 py-0.5 text-[11px] font-medium text-[#166534] capitalize">
+                    {formatLabel(user.status || 'approved')}
+                  </span>
+                </div>
+                <p className="text-xs text-ink-secondary break-all">
+                  {user.email}
+                  {user.uniquePlatformId ? ` · ID: ${user.uniquePlatformId}` : ''}
+                </p>
+                <p className="text-xs text-ink-secondary">
+                  Reg. No. <span className="font-mono">{ngoProfile?.registrationNumber || '—'}</span>
+                  {ngoProfile?.city
+                    ? ` · ${ngoProfile.city}${ngoProfile.state ? `, ${ngoProfile.state}` : ''}`
+                    : ''}
+                </p>
+              </div>
+            </div>
+
+            <NgoProfileEnhancements
+              token={token}
+              initialLogoUrl={ngoLogoUrl}
+              initialHeadPhotoUrl={ngoHeadUrl}
+              onImagesChanged={() => void refreshSession()}
+            />
 
             <div
               className={`rounded-xl border p-4 text-xs ${
@@ -1376,13 +1518,13 @@ export function NgoPortal() {
             >
               <div className="grid sm:grid-cols-2 gap-4 text-xs bg-surface-muted/60 rounded-lg p-4 border border-border-subtle">
                 <div>
-                  <span className="text-ink-secondary">Legal Organization Name: </span>
+                  <span className="text-ink-secondary">Legal Organization Name (Read-only): </span>
                   <span className="font-semibold text-ink-primary">
                     {ngoProfile?.organizationName || '—'}
                   </span>
                 </div>
                 <div>
-                  <span className="text-ink-secondary">Registration ID: </span>
+                  <span className="text-ink-secondary">Registration ID (Read-only): </span>
                   <span className="font-mono font-medium text-ink-primary">
                     {ngoProfile?.registrationNumber || '—'}
                   </span>
@@ -1480,8 +1622,50 @@ export function NgoPortal() {
                   maxLength={300}
                   value={pAddress}
                   onChange={(e) => setPAddress(e.target.value)}
-                  className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg"
+                  className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
                 />
+              </div>
+
+              <div className="grid sm:grid-cols-3 gap-4">
+                <div>
+                  <label htmlFor="ngo-city" className="block text-xs font-medium mb-1">
+                    City
+                  </label>
+                  <input
+                    id="ngo-city"
+                    type="text"
+                    maxLength={80}
+                    value={pCity}
+                    onChange={(e) => setPCity(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="ngo-district" className="block text-xs font-medium mb-1">
+                    District
+                  </label>
+                  <input
+                    id="ngo-district"
+                    type="text"
+                    maxLength={80}
+                    value={pDistrict}
+                    onChange={(e) => setPDistrict(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="ngo-state" className="block text-xs font-medium mb-1">
+                    State
+                  </label>
+                  <input
+                    id="ngo-state"
+                    type="text"
+                    maxLength={80}
+                    value={pState}
+                    onChange={(e) => setPState(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
+                  />
+                </div>
               </div>
 
               <div>
@@ -1496,21 +1680,32 @@ export function NgoPortal() {
                   maxLength={1000}
                   value={pMission}
                   onChange={(e) => setPMission(e.target.value)}
-                  className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg"
+                  className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-4 pt-2">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-2">
                 <span className="text-xs text-ink-secondary">
-                  Changes apply to future issued certificates; previously issued certificates preserve their historical signatory snapshot.
+                  Changes apply to future issued certificates; previously issued certificates
+                  preserve their historical signatory snapshot.
                 </span>
-                <button
-                  type="submit"
-                  disabled={savingProfile}
-                  className="px-5 py-2 text-sm font-medium text-white bg-sage rounded-lg hover:bg-sage-hover disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  {savingProfile ? 'Saving...' : 'Save Signatory & Profile'}
-                </button>
+                <div className="flex items-center gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={savingProfile}
+                    onClick={handleCancelNgoProfile}
+                    className="px-4 py-2 text-sm font-medium text-ink-primary bg-canvas border border-border-subtle rounded-lg hover:bg-surface-muted disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingProfile}
+                    className="px-5 py-2 text-sm font-medium text-white bg-sage rounded-lg hover:bg-sage-hover disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                  >
+                    {savingProfile ? 'Saving...' : 'Save Changes'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>
@@ -3390,10 +3585,6 @@ export function NgoPortal() {
           </form>
         </div>
       )}
-
-      <div className="px-4 pb-8 sm:px-6 lg:px-8">
-        <NgoEnhancementsPanel token={token} />
-      </div>
     </div>
   );
 }

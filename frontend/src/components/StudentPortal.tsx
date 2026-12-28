@@ -26,7 +26,12 @@ import {
 } from 'lucide-react';
 import {useAuth} from '../context/AuthContext';
 import {StudentCertificatesSection} from './StudentCertificatesSection';
-import {StudentEnhancementsPanel} from './StudentEnhancementsPanel';
+import {NotificationCenterPanel} from './NotificationCenterPanel';
+import {
+  StudentEffectivenessCard,
+  StudentNearbyOpportunitiesCard,
+  StudentProfileEnhancements,
+} from './StudentEnhancementsPanel';
 import {
   StudentAnalyticsSection,
   StudentFeedbackModal,
@@ -105,8 +110,8 @@ const NAV_ITEMS: Array<{
   {id: 'certificates', label: 'My Certificates', icon: FileCheck2},
   {id: 'history', label: 'Engagement History', icon: History},
   {id: 'interests', label: 'Interests', icon: SlidersHorizontal},
-  {id: 'notifications', label: 'Notification Prefs', icon: Bell},
-  {id: 'profile', label: 'Edit Profile', icon: UserCog},
+  {id: 'notifications', label: 'Notifications', icon: Bell},
+  {id: 'profile', label: 'My Profile', icon: UserCog},
 ];
 
 function formatDateTime(iso?: string | null): string {
@@ -602,10 +607,32 @@ export function StudentPortal({
     }
   };
 
+  const handleCancelProfileEdit = () => {
+    if (!profile) return;
+    setEditPhone(profile.phone || '');
+    setEditDepartment(profile.department || '');
+    setEditYear(profile.yearOfStudy || '');
+    setEditSkills((profile.skills || []).join(', '));
+    setEditBio(profile.bio || '');
+    setBanner(null);
+  };
+
   const activeNav = NAV_ITEMS.find((n) => n.id === section);
+  const studentAvatarUrl =
+    profile?.profileImage?.thumbnailUrl ||
+    profile?.profileImage?.url ||
+    user.profileImage?.thumbnailUrl ||
+    user.profileImage?.url ||
+    null;
+  const studentInitials = (profile?.fullName || user.email || 'S')
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() || '')
+    .join('');
 
   return (
-    <div className="flex flex-col lg:flex-row gap-6 lg:gap-8 items-start">
+    <div className="flex flex-col lg:flex-row gap-6 lg:gap-8 items-start overflow-x-hidden">
       {/* Mobile Workspace Bar */}
       <div className="w-full lg:hidden bg-surface border border-border-subtle rounded-xl px-4 py-3 flex items-center justify-between gap-4">
         <div className="min-w-0">
@@ -632,13 +659,28 @@ export function StudentPortal({
           mobileNavOpen ? 'block' : 'hidden'
         } lg:block w-full lg:w-64 shrink-0 bg-surface border border-border-subtle rounded-xl p-4 space-y-5`}
       >
-        <div className="pb-4 border-b border-border-subtle space-y-1">
-          <div className="text-xs text-ink-secondary">Student Volunteer</div>
-          <div className="text-sm font-semibold text-ink-primary truncate">
-            {profile?.fullName || user.email}
+        <div className="pb-4 border-b border-border-subtle flex items-center gap-3 min-w-0">
+          <div className="h-10 w-10 rounded-full border border-border-subtle bg-surface-muted overflow-hidden flex items-center justify-center shrink-0">
+            {studentAvatarUrl ? (
+              <img
+                src={studentAvatarUrl}
+                alt={profile?.fullName || 'Student avatar'}
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              <span className="text-xs font-semibold text-ink-secondary">
+                {studentInitials}
+              </span>
+            )}
           </div>
-          <div className="text-xs font-mono text-ink-secondary tabular-nums">
-            {user.uniquePlatformId || user.email}
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-xs text-ink-secondary">Student Volunteer</div>
+            <div className="text-sm font-semibold text-ink-primary truncate">
+              {profile?.fullName || user.email}
+            </div>
+            <div className="text-xs font-mono text-ink-secondary tabular-nums truncate">
+              {user.uniquePlatformId || user.email}
+            </div>
           </div>
         </div>
 
@@ -1924,12 +1966,18 @@ export function StudentPortal({
 
         {/* RECOMMENDED EVENTS */}
         {section === 'recommended' && (
-          <RecommendedEventsSection
-            token={token}
-            onOpenEventDetail={(eventId) => void openEventDetail(eventId)}
-            onBanner={setBanner}
-            onSessionExpired={() => void refreshSession()}
-          />
+          <div className="space-y-6 min-w-0">
+            <RecommendedEventsSection
+              token={token}
+              onOpenEventDetail={(eventId) => void openEventDetail(eventId)}
+              onBanner={setBanner}
+              onSessionExpired={() => void refreshSession()}
+            />
+            <StudentNearbyOpportunitiesCard
+              token={token}
+              onOpenEventDetail={(eventId) => void openEventDetail(eventId)}
+            />
+          </div>
         )}
 
         {/* EVENT INVITATIONS */}
@@ -1952,13 +2000,16 @@ export function StudentPortal({
           />
         )}
 
-        {/* NOTIFICATION PREFERENCES */}
+        {/* NOTIFICATIONS & PREFERENCES */}
         {section === 'notifications' && (
-          <NotificationPreferencesSection
-            token={token}
-            onBanner={setBanner}
-            onSessionExpired={() => void refreshSession()}
-          />
+          <div className="space-y-6 min-w-0">
+            <NotificationCenterPanel token={token} showNearbyControls />
+            <NotificationPreferencesSection
+              token={token}
+              onBanner={setBanner}
+              onSessionExpired={() => void refreshSession()}
+            />
+          </div>
         )}
 
         {/* ENGAGEMENT HISTORY */}
@@ -1971,7 +2022,12 @@ export function StudentPortal({
         )}
 
         {/* MY ANALYTICS */}
-        {section === 'analytics' && <StudentAnalyticsSection token={token} />}
+        {section === 'analytics' && (
+          <div className="space-y-6 min-w-0">
+            <StudentAnalyticsSection token={token} />
+            <StudentEffectivenessCard token={token} />
+          </div>
+        )}
 
         {/* MY PORTFOLIO */}
         {section === 'portfolio' && <StudentPortfolioSection token={token} />}
@@ -1990,17 +2046,63 @@ export function StudentPortal({
           />
         )}
 
-        {/* EDIT PROFILE */}
+        {/* MY PROFILE */}
         {section === 'profile' && (
-          <div className="space-y-6 max-w-2xl">
+          <div className="space-y-6 max-w-4xl min-w-0">
             <div>
-              <h1 className="text-2xl font-semibold text-ink-primary">
-                Edit Student Profile
-              </h1>
+              <h1 className="text-2xl font-semibold text-ink-primary">My Profile</h1>
               <p className="text-sm text-ink-secondary mt-1">
-                Keep your contact details, academic year, and volunteer skills current for NGO coordinators.
+                Manage your profile photo, contact details, academic information, and volunteer
+                skills. Verified identity records remain locked and protected.
               </p>
             </div>
+
+            {profile && (
+              <div className="rounded-xl border border-border-subtle bg-surface p-5 flex flex-col sm:flex-row sm:items-center gap-4 min-w-0">
+                <div className="h-16 w-16 rounded-full border border-border-subtle bg-surface-muted overflow-hidden flex items-center justify-center shrink-0">
+                  {studentAvatarUrl ? (
+                    <img
+                      src={studentAvatarUrl}
+                      alt={profile.fullName}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <span className="text-lg font-semibold text-ink-secondary">
+                      {studentInitials}
+                    </span>
+                  )}
+                </div>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-lg font-semibold text-ink-primary truncate">
+                      {profile.fullName}
+                    </h2>
+                    <span className="rounded-md border border-border-subtle bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-primary">
+                      Student Volunteer
+                    </span>
+                    <span className="rounded-md border border-[#BBF7D0] bg-[#F0FDF4] px-2 py-0.5 text-[11px] font-medium text-[#166534] capitalize">
+                      {formatLabel(user.status || 'approved')}
+                    </span>
+                  </div>
+                  <p className="text-xs text-ink-secondary break-all">
+                    {user.email}
+                    {user.uniquePlatformId ? ` · ID: ${user.uniquePlatformId}` : ''}
+                  </p>
+                  <p className="text-xs text-ink-secondary">
+                    {profile.institution} · Roll No. {profile.studentRollNumber}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            <StudentProfileEnhancements
+              token={token}
+              initialAvatarUrl={studentAvatarUrl}
+              onAvatarChanged={() => {
+                void loadProfileSummary();
+                void refreshSession();
+              }}
+            />
 
             {profile && (
               <form
@@ -2009,13 +2111,15 @@ export function StudentPortal({
               >
                 <div className="pb-4 border-b border-border-subtle grid sm:grid-cols-2 gap-4 text-xs">
                   <div>
-                    <div className="text-ink-secondary">Verified Full Name</div>
+                    <div className="text-ink-secondary">Verified Full Name (Read-only)</div>
                     <div className="text-sm font-medium text-ink-primary mt-0.5">
                       {profile.fullName}
                     </div>
                   </div>
                   <div>
-                    <div className="text-ink-secondary">Institution & Roll No.</div>
+                    <div className="text-ink-secondary">
+                      Institution &amp; Roll No. (Read-only)
+                    </div>
                     <div className="text-sm font-medium text-ink-primary mt-0.5">
                       {profile.institution} ({profile.studentRollNumber})
                     </div>
@@ -2108,7 +2212,15 @@ export function StudentPortal({
                   />
                 </div>
 
-                <div className="flex justify-end">
+                <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
+                  <button
+                    type="button"
+                    disabled={profileSaving}
+                    onClick={handleCancelProfileEdit}
+                    className="px-4 py-2.5 text-sm font-medium text-ink-primary bg-canvas border border-border-subtle rounded-lg hover:bg-surface-muted transition-colors disabled:opacity-50 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
                   <button
                     type="submit"
                     disabled={profileSaving}
@@ -2442,10 +2554,6 @@ export function StudentPortal({
           onSubmitted={(text) => setBanner({type: 'success', text})}
         />
       )}
-
-      <div className="px-4 pb-8 sm:px-6 lg:px-8">
-        <StudentEnhancementsPanel token={token} />
-      </div>
     </div>
   );
 }

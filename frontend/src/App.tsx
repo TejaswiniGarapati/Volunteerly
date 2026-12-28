@@ -1,11 +1,13 @@
 import {Suspense, lazy, useCallback, useEffect, useState} from 'react';
-import {Menu, X} from 'lucide-react';
+import {Menu, User, X} from 'lucide-react';
 import {NotificationBell} from './components/NotificationBell';
 import {AuthProvider, useAuth} from './context/AuthContext';
 import {
   fetchHealthStatus,
   type HealthResponse,
+  type NgoProfileDto,
   type NotificationDto,
+  type StudentProfileDto,
 } from './services/api';
 
 const AdminVerificationDashboard = lazy(() =>
@@ -71,7 +73,34 @@ function PageLoadingFallback() {
 }
 
 function AppShell() {
-  const {token, user, mustChangePassword, initializing, signOut} = useAuth();
+  const {token, user, profile, mustChangePassword, initializing, signOut} = useAuth();
+  const studentProfile = user?.role === 'student' ? (profile as StudentProfileDto | null) : null;
+  const ngoProfile = user?.role === 'ngo' ? (profile as NgoProfileDto | null) : null;
+  const headerAvatarUrl =
+    ngoProfile?.logoImage?.thumbnailUrl ||
+    ngoProfile?.logoImage?.url ||
+    studentProfile?.profileImage?.thumbnailUrl ||
+    studentProfile?.profileImage?.url ||
+    user?.profileImage?.thumbnailUrl ||
+    user?.profileImage?.url ||
+    null;
+  const headerDisplayName =
+    ngoProfile?.organizationName ||
+    studentProfile?.fullName ||
+    user?.uniquePlatformId ||
+    user?.email ||
+    '';
+  const headerRoleLabel =
+    user?.role === 'student'
+      ? 'Student'
+      : user?.role === 'ngo'
+      ? 'NGO'
+      : user?.role === 'admin'
+      ? 'Admin'
+      : '';
+  const canOpenMyProfile = Boolean(
+    user && (user.role === 'student' || user.role === 'ngo') && !mustChangePassword && !initializing
+  );
   const [view, setView] = useState<PublicView>('signin');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [resubmitParams, setResubmitParams] = useState({email: '', token: ''});
@@ -91,6 +120,7 @@ function AppShell() {
       try {
         const parsed = new URL(deepLink, window.location.origin);
         setPortalVerifyOpen(false);
+        setPortalPortfolioOpen(false);
         setPortalDeepLink((prev) => ({
           tab: parsed.searchParams.get('tab') || undefined,
           eventId: parsed.searchParams.get('eventId') || undefined,
@@ -103,6 +133,15 @@ function AppShell() {
     },
     []
   );
+
+  const openMyProfile = useCallback(() => {
+    setPortalVerifyOpen(false);
+    setPortalPortfolioOpen(false);
+    setPortalDeepLink((prev) => ({
+      tab: 'profile',
+      seq: (prev?.seq || 0) + 1,
+    }));
+  }, []);
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
@@ -251,12 +290,43 @@ function AppShell() {
               </button>
             </nav>
           ) : (
-            <div className="hidden md:flex items-center gap-3 text-xs text-ink-secondary">
-              <span className="font-mono text-ink-primary">
-                {user.uniquePlatformId || user.email}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className="capitalize">{user.role}</span>
+            <div className="hidden md:flex items-center gap-3 text-xs text-ink-secondary min-w-0">
+              {canOpenMyProfile ? (
+                <button
+                  type="button"
+                  onClick={openMyProfile}
+                  className="inline-flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg border border-transparent hover:border-border-subtle hover:bg-surface-muted transition-colors min-w-0 cursor-pointer"
+                  aria-label="Open My Profile"
+                >
+                  <span className="h-7 w-7 rounded-full overflow-hidden border border-border-subtle bg-surface-muted flex items-center justify-center shrink-0">
+                    {headerAvatarUrl ? (
+                      <img
+                        src={headerAvatarUrl}
+                        alt={headerDisplayName}
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <User className="h-3.5 w-3.5 text-ink-secondary" />
+                    )}
+                  </span>
+                  <span className="text-left min-w-0 leading-tight">
+                    <span className="block text-xs font-semibold text-ink-primary truncate max-w-[200px]">
+                      {headerDisplayName}
+                    </span>
+                    <span className="block text-[11px] text-ink-secondary">
+                      {headerRoleLabel} · My Profile
+                    </span>
+                  </span>
+                </button>
+              ) : (
+                <>
+                  <span className="font-mono text-ink-primary truncate max-w-[240px]">
+                    {user.uniquePlatformId || user.email}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="capitalize">{user.role}</span>
+                </>
+              )}
             </div>
           )}
 
@@ -294,6 +364,24 @@ function AppShell() {
             </div>
           ) : (
             <div className="flex items-center gap-2 shrink-0">
+              {canOpenMyProfile && (
+                <button
+                  type="button"
+                  onClick={openMyProfile}
+                  aria-label="My Profile"
+                  className="md:hidden h-10 w-10 rounded-lg border border-border-subtle bg-surface-muted overflow-hidden inline-flex items-center justify-center hover:bg-[#EAEAE5] transition-colors shrink-0 cursor-pointer"
+                >
+                  {headerAvatarUrl ? (
+                    <img
+                      src={headerAvatarUrl}
+                      alt={headerDisplayName}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <User className="h-4 w-4 text-ink-primary" />
+                  )}
+                </button>
+              )}
               {!mustChangePassword && !initializing && (
                 <NotificationBell
                   token={token}
@@ -307,7 +395,7 @@ function AppShell() {
                   setPortalVerifyOpen(false);
                   void signOut();
                 }}
-                className="px-4 py-2 min-h-[40px] text-xs font-medium text-ink-primary bg-surface-muted border border-border-subtle rounded-lg hover:bg-[#EAEAE5] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-3 sm:px-4 py-2 min-h-[40px] text-xs font-medium text-ink-primary bg-surface-muted border border-border-subtle rounded-lg hover:bg-[#EAEAE5] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Sign Out
               </button>
@@ -387,7 +475,7 @@ function AppShell() {
               deepLinkTarget={portalDeepLink}
             />
           ) : user && user.role === 'ngo' ? (
-            <NgoPortal />
+            <NgoPortal deepLinkTarget={portalDeepLink} />
           ) : view === 'portfolio' && portfolioSlugParam ? (
             <PublicPortfolioView
               slug={portfolioSlugParam}

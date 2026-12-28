@@ -1,5 +1,5 @@
 import React, {useEffect, useState} from 'react';
-import {ShieldCheck, Building2} from 'lucide-react';
+import {Building2, ShieldCheck} from 'lucide-react';
 import {
   fetchNgoReliabilityApi,
   fetchNgoVerificationStatusApi,
@@ -12,23 +12,32 @@ import {NotificationCenterPanel} from './NotificationCenterPanel';
 import {ProfileAvatarUploader} from './ProfileAvatarUploader';
 import {VerificationBadges, type VerificationBadgeDTO} from './VerificationBadges';
 
-interface NgoEnhancementsPanelProps {
+interface NgoProfileEnhancementsProps {
   token: string | null;
   initialLogoUrl?: string | null;
   initialHeadPhotoUrl?: string | null;
+  onImagesChanged?: () => void;
 }
 
-export const NgoEnhancementsPanel: React.FC<NgoEnhancementsPanelProps> = ({
+export const NgoProfileEnhancements: React.FC<NgoProfileEnhancementsProps> = ({
   token,
   initialLogoUrl = null,
   initialHeadPhotoUrl = null,
+  onImagesChanged,
 }) => {
   const [logoUrl, setLogoUrl] = useState<string | null>(initialLogoUrl);
   const [headUrl, setHeadUrl] = useState<string | null>(initialHeadPhotoUrl);
   const [badges, setBadges] = useState<VerificationBadgeDTO[]>([]);
   const [workflowState, setWorkflowState] = useState<string>('pending');
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
-  const [reliability, setReliability] = useState<any>(null);
+
+  useEffect(() => {
+    setLogoUrl(initialLogoUrl ?? null);
+  }, [initialLogoUrl]);
+
+  useEffect(() => {
+    setHeadUrl(initialHeadPhotoUrl ?? null);
+  }, [initialHeadPhotoUrl]);
 
   useEffect(() => {
     fetchNgoVerificationStatusApi(token)
@@ -38,14 +47,20 @@ export const NgoEnhancementsPanel: React.FC<NgoEnhancementsPanelProps> = ({
         setExpiresAt(res.verificationExpiresAt || null);
       })
       .catch(() => undefined);
-
-    fetchNgoReliabilityApi(token)
-      .then((res: any) => setReliability(res.reliability || null))
-      .catch(() => undefined);
   }, [token]);
 
+  const handleLogoUpdated = (url: string | null) => {
+    setLogoUrl(url);
+    onImagesChanged?.();
+  };
+
+  const handleHeadUpdated = (url: string | null) => {
+    setHeadUrl(url);
+    onImagesChanged?.();
+  };
+
   return (
-    <div className="space-y-5 mt-6">
+    <div className="space-y-4 min-w-0">
       <div className="grid gap-4 lg:grid-cols-2">
         <ProfileAvatarUploader
           label="Organization Logo"
@@ -54,7 +69,7 @@ export const NgoEnhancementsPanel: React.FC<NgoEnhancementsPanelProps> = ({
           placeholderVariant="org"
           onUpload={(file) => uploadNgoLogoApi(token, file)}
           onRemove={() => removeNgoLogoApi(token)}
-          onUpdated={setLogoUrl}
+          onUpdated={handleLogoUpdated}
         />
         <ProfileAvatarUploader
           label="NGO Head Personal Photo"
@@ -63,64 +78,106 @@ export const NgoEnhancementsPanel: React.FC<NgoEnhancementsPanelProps> = ({
           placeholderVariant="person"
           onUpload={(file) => uploadNgoHeadImageApi(token, file)}
           onRemove={() => removeNgoHeadImageApi(token)}
-          onUpdated={setHeadUrl}
+          onUpdated={handleHeadUpdated}
         />
       </div>
 
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
+      <div className="rounded-xl border border-border-subtle bg-surface p-5 space-y-3 min-w-0">
         <div className="flex items-center gap-2">
-          <ShieldCheck className="h-5 w-5 text-emerald-600" />
-          <h3 className="text-base font-semibold text-slate-900">NGO Verification & Signing Authority</h3>
+          <ShieldCheck className="h-5 w-5 text-sage shrink-0" />
+          <h3 className="text-base font-semibold text-ink-primary">
+            NGO Verification &amp; Signing Authority
+          </h3>
         </div>
         <VerificationBadges
           badges={badges}
           workflowState={workflowState}
           expiresAt={expiresAt}
         />
-        <p className="text-[11px] text-slate-500">
-          Uploading registration documents alone does not grant verification. Badges require explicit admin review and never imply government endorsement.
+        <p className="text-[11px] text-ink-secondary">
+          Uploading registration documents alone does not grant verification. Badges require
+          explicit admin review and never imply government endorsement.
         </p>
       </div>
-
-      {reliability && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
-          <div className="flex items-center gap-2">
-            <Building2 className="h-5 w-5 text-indigo-600" />
-            <h3 className="text-base font-semibold text-slate-900">Transparent NGO Reliability Profile</h3>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-              <p className="text-slate-500">Completed Events</p>
-              <p className="text-lg font-bold text-slate-900">
-                {reliability.verifiedMetrics?.completedEventsCount ?? 0}
-              </p>
-            </div>
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-              <p className="text-slate-500">Cancellation Rate</p>
-              <p className="text-lg font-bold text-slate-900">
-                {reliability.verifiedMetrics?.cancellationRatePercent ?? 0}%
-              </p>
-            </div>
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-              <p className="text-slate-500">Avg. Volunteer Feedback</p>
-              <p className="text-lg font-bold text-slate-900">
-                {reliability.verifiedMetrics?.averageVolunteerFeedback ?? 0} / 5
-              </p>
-            </div>
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-              <p className="text-slate-500">Safety Compliance</p>
-              <p className="text-lg font-bold text-emerald-700">
-                {reliability.verifiedMetrics?.outdoorSafetyCompliancePercent ?? 100}%
-              </p>
-            </div>
-          </div>
-          <p className="text-[11px] text-slate-500">
-            {reliability.transparencyNotice} Unresolved complaints ({reliability.unresolvedComplaints?.count ?? 0}) are tracked privately for admin review and do not publicly penalize verified scores.
-          </p>
-        </div>
-      )}
-
-      <NotificationCenterPanel token={token} />
     </div>
   );
 };
+
+export const NgoReliabilityCard: React.FC<{token: string | null}> = ({token}) => {
+  const [reliability, setReliability] = useState<any>(null);
+
+  useEffect(() => {
+    fetchNgoReliabilityApi(token)
+      .then((res: any) => setReliability(res.reliability || null))
+      .catch(() => undefined);
+  }, [token]);
+
+  if (!reliability) return null;
+
+  return (
+    <div className="rounded-xl border border-border-subtle bg-surface p-5 space-y-4 min-w-0">
+      <div className="flex items-center gap-2">
+        <Building2 className="h-5 w-5 text-sage shrink-0" />
+        <h3 className="text-base font-semibold text-ink-primary">
+          Transparent NGO Reliability Profile
+        </h3>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+        <div className="rounded-xl border border-border-subtle bg-canvas p-3.5">
+          <p className="text-ink-secondary">Completed Events</p>
+          <p className="text-lg font-bold font-mono tabular-nums text-ink-primary mt-0.5">
+            {reliability.verifiedMetrics?.completedEventsCount ?? 0}
+          </p>
+        </div>
+        <div className="rounded-xl border border-border-subtle bg-canvas p-3.5">
+          <p className="text-ink-secondary">Cancellation Rate</p>
+          <p className="text-lg font-bold font-mono tabular-nums text-ink-primary mt-0.5">
+            {reliability.verifiedMetrics?.cancellationRatePercent ?? 0}%
+          </p>
+        </div>
+        <div className="rounded-xl border border-border-subtle bg-canvas p-3.5">
+          <p className="text-ink-secondary">Avg. Volunteer Feedback</p>
+          <p className="text-lg font-bold font-mono tabular-nums text-ink-primary mt-0.5">
+            {reliability.verifiedMetrics?.averageVolunteerFeedback ?? 0} / 5
+          </p>
+        </div>
+        <div className="rounded-xl border border-border-subtle bg-canvas p-3.5">
+          <p className="text-ink-secondary">Safety Compliance</p>
+          <p className="text-lg font-bold font-mono tabular-nums text-[#166534] mt-0.5">
+            {reliability.verifiedMetrics?.outdoorSafetyCompliancePercent ?? 100}%
+          </p>
+        </div>
+      </div>
+      <p className="text-[11px] text-ink-secondary">
+        {reliability.transparencyNotice} Unresolved complaints (
+        {reliability.unresolvedComplaints?.count ?? 0}) are tracked privately for admin review and
+        do not publicly penalize verified scores.
+      </p>
+    </div>
+  );
+};
+
+interface NgoEnhancementsPanelProps {
+  token: string | null;
+  initialLogoUrl?: string | null;
+  initialHeadPhotoUrl?: string | null;
+  onImagesChanged?: () => void;
+}
+
+export const NgoEnhancementsPanel: React.FC<NgoEnhancementsPanelProps> = ({
+  token,
+  initialLogoUrl = null,
+  initialHeadPhotoUrl = null,
+  onImagesChanged,
+}) => (
+  <div className="space-y-5">
+    <NgoProfileEnhancements
+      token={token}
+      initialLogoUrl={initialLogoUrl}
+      initialHeadPhotoUrl={initialHeadPhotoUrl}
+      onImagesChanged={onImagesChanged}
+    />
+    <NgoReliabilityCard token={token} />
+    <NotificationCenterPanel token={token} />
+  </div>
+);
