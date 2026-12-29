@@ -148,8 +148,19 @@ export async function resolveAdminEventAnomaly(
   const code = optionalPlainString(req.body?.code);
   const entityId = optionalPlainString(req.body?.entityId);
   const note = optionalPlainString(req.body?.note).slice(0, 400);
+  const rawAction = optionalPlainString(req.body?.action).toLowerCase() || 'resolve';
+  const action =
+    rawAction === 'escalate' || rawAction === 'reject' ? rawAction : 'resolve';
+
   if (!code) {
     res.status(400).json({success: false, error: 'Anomaly code is required.'});
+    return;
+  }
+  if ((action === 'escalate' || action === 'reject') && note.length < 5) {
+    res.status(400).json({
+      success: false,
+      error: 'Provide a clear reason (at least 5 characters) when escalating or rejecting an exception.',
+    });
     return;
   }
 
@@ -167,6 +178,9 @@ export async function resolveAdminEventAnomaly(
       !item.resolved
     ) {
       resolvedCount += 1;
+      if (action === 'escalate') {
+        return {...item, severity: 'critical' as const, resolved: false};
+      }
       return {...item, resolved: true};
     }
     return item;
@@ -177,14 +191,21 @@ export async function resolveAdminEventAnomaly(
     await AuditLog.create({
       actorUserId: adminUser._id,
       actorRole: 'admin',
-      action: 'AUTOMATION_ANOMALY_RESOLVED',
+      action:
+        action === 'escalate'
+          ? 'AUTOMATION_ANOMALY_ESCALATED'
+          : action === 'reject'
+            ? 'AUTOMATION_ANOMALY_REJECTED'
+            : 'AUTOMATION_ANOMALY_RESOLVED',
       targetUserId: event.ngoUserId,
       details: {
         eventId: String(event._id),
         code,
         entityId: entityId || '',
+        action,
         resolvedCount,
         note,
+        actorPlatformId: adminUser.uniquePlatformId || null,
       },
       ipAddress: req.ip || '',
     }).catch(() => undefined);
@@ -192,7 +213,51 @@ export async function resolveAdminEventAnomaly(
 
   res.status(200).json({
     success: true,
+    action,
     resolvedCount,
+  });
+}
+
+export async function retryAdminAutomationJob(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const adminUser = req.authUser!;
+  const jobKey = optionalPlainString(req.params.jobKey).slice(0, 120);
+  if (!jobKey) {
+    res.status(400).json({success: false, error: 'Job key is required.'});
+    return;
+  }
+
+  await recoverStuckAutomationJobs().catch(() => undefined);
+  await recoverStuckNotificationJobs().catch(() => undefined);
+
+  const result = await runEventLifecycleEngineTick({
+    triggerSource: 'admin_manual',
+    force: false,
+  });
+
+  await AuditLog.create({
+    actorUserId: adminUser._id,
+    actorRole: 'admin',
+    action: 'ADMIN_AUTOMATION_JOB_RETRIED',
+    targetUserId: adminUser._id,
+    details: {
+      jobKey,
+      skipped: result.skipped,
+      reason: result.reason || null,
+      actorPlatformId: adminUser.uniquePlatformId || null,
+    },
+    ipAddress: req.ip || '',
+  }).catch(() => undefined);
+
+  res.status(200).json({
+    success: true,
+    message: result.skipped
+      ? `Job retry skipped: ${result.reason || 'already running'}.`
+      : `Automation job '${jobKey}' retried idempotently.`,
+    skipped: result.skipped,
+    summary: result.summary,
   });
 }
 

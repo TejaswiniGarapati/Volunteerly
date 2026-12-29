@@ -16,6 +16,10 @@ import {
   type NotificationDto,
   type PaginationDto,
 } from '../services/api';
+import {
+  resolveNotificationDeepLink,
+  type NotificationUserRole,
+} from '../utils/notificationLinks';
 
 const SEEN_TOASTS_KEY = 'volunteerly_seen_toast_ids_v1';
 const MAX_STORED_TOAST_IDS = 150;
@@ -24,6 +28,7 @@ type NotificationFilter = 'all' | 'unread' | 'important' | 'promotional';
 
 interface NotificationBellProps {
   token: string | null;
+  role?: NotificationUserRole | null;
   onSessionExpired?: () => void;
   onNavigate?: (deepLink: string, notification: NotificationDto) => void;
 }
@@ -62,6 +67,18 @@ function formatTypeLabel(type: string): string {
       return 'Credits';
     case 'certificate':
       return 'Certificate';
+    case 'impact_report':
+      return 'Impact Report';
+    case 'compliance':
+      return 'Compliance';
+    case 'feedback':
+      return 'Feedback';
+    case 'safety':
+      return 'Safety';
+    case 'shortage':
+      return 'Shortage';
+    case 'urgent':
+      return 'Urgent';
     default:
       return 'Update';
   }
@@ -72,7 +89,11 @@ export function isImportantNotification(item: NotificationDto): boolean {
     item.priority === 'important' ||
     item.type === 'event_update' ||
     item.type === 'waitlist' ||
-    item.type === 'verification'
+    item.type === 'verification' ||
+    item.type === 'compliance' ||
+    item.type === 'safety' ||
+    item.type === 'urgent' ||
+    item.type === 'impact_report'
   );
 }
 
@@ -106,29 +127,9 @@ function saveSeenToastIds(ids: Set<string>): void {
   }
 }
 
-function resolveNotificationDeepLink(item: NotificationDto): string | null {
-  if (item.deepLink && item.deepLink.startsWith('/')) {
-    return item.deepLink;
-  }
-  if (item.type === 'invitation') {
-    return `/dashboard?tab=invitations${
-      item.relatedEntityId ? `&invitationId=${encodeURIComponent(item.relatedEntityId)}` : ''
-    }`;
-  }
-  if (item.type === 'event_update' || item.type === 'waitlist' || item.type === 'event') {
-    return `/dashboard?tab=registrations${
-      item.eventId ? `&eventId=${encodeURIComponent(item.eventId)}` : ''
-    }`;
-  }
-  if (item.type === 'task') return '/dashboard?tab=tasks';
-  if (item.type === 'attendance') return '/dashboard?tab=attendance';
-  if (item.type === 'credit') return '/dashboard?tab=credits';
-  if (item.type === 'certificate') return '/dashboard?tab=certificates';
-  return null;
-}
-
 export function NotificationBell({
   token,
+  role,
   onSessionExpired,
   onNavigate,
 }: NotificationBellProps) {
@@ -325,7 +326,7 @@ export function NotificationBell({
   };
 
   const handleDeepLinkOpen = async (item: NotificationDto) => {
-    const deepLink = resolveNotificationDeepLink(item);
+    const deepLink = resolveNotificationDeepLink(item, role);
     if (!item.isRead) {
       void handleMarkRead(item);
     }
@@ -377,7 +378,7 @@ export function NotificationBell({
         >
           {toasts.map((toast) => {
             const important = isImportantNotification(toast);
-            const deepLink = resolveNotificationDeepLink(toast);
+            const deepLink = resolveNotificationDeepLink(toast, role);
             return (
               <div
                 key={toast._id}
@@ -556,7 +557,7 @@ export function NotificationBell({
                 const isUnread = !item.isRead;
                 const important = isImportantNotification(item);
                 const promo = isPromotionalNotification(item);
-                const deepLink = resolveNotificationDeepLink(item);
+                const deepLink = resolveNotificationDeepLink(item, role);
                 return (
                   <div
                     key={item._id}

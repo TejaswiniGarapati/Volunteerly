@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useState, type FormEvent} from 'react';
-import {Eye, FileText, RefreshCw, ShieldCheck, X} from 'lucide-react';
+import {Eye, FileText, RefreshCw, Search, ShieldCheck, X} from 'lucide-react';
 import {useAuth} from '../context/AuthContext';
 import {
   AdminAnalyticsModerationPanel,
@@ -10,6 +10,7 @@ import {AdminRecruitmentOversightPanel} from './RecruitmentSafetyPanels';
 import {AdminAutomationPanel} from './AdminAutomationPanel';
 import {AdminExceptionQueuePanel} from './AdminExceptionQueuePanel';
 import {McaDatasetImportPanel} from './McaDatasetImportPanel';
+import {VerificationBadges} from './VerificationBadges';
 import {useAutoRefresh} from '../hooks/useAutoRefresh';
 import {
   adminUpdateNgoSignatoryApi,
@@ -21,6 +22,7 @@ import {
   reissueTempPassword,
   rejectApplication,
   requestAdditionalDocuments,
+  reviewAdminDocumentApi,
   triggerOfficialNgoVerification,
   type NgoProfileDto,
   type PaginationDto,
@@ -108,12 +110,47 @@ function getStatusBadgeClass(status: string): string {
   }
 }
 
-export function AdminVerificationDashboard() {
+function getWorkflowToneClass(state?: string | null): string {
+  switch (state) {
+    case 'verified':
+      return 'bg-[#F0FDF4] text-[#166534] border-[#BBF7D0]';
+    case 'under_review':
+      return 'bg-[#EFF6FF] text-[#1D4ED8] border-[#BFDBFE]';
+    case 're_verification_required':
+      return 'bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]';
+    case 'rejected':
+    case 'suspended':
+    case 'revoked':
+      return 'bg-[#FEF2F2] text-[#991B1B] border-[#FECACA]';
+    default:
+      return 'bg-surface-muted text-ink-secondary border-border-subtle';
+  }
+}
+
+export interface AdminDeepLinkTarget {
+  tab?: string;
+  eventId?: string;
+  invitationId?: string;
+  reportId?: string;
+  feedbackId?: string;
+  userId?: string;
+  logId?: string;
+  seq: number;
+}
+
+export function AdminVerificationDashboard({
+  deepLinkTarget,
+}: {
+  deepLinkTarget?: AdminDeepLinkTarget | null;
+} = {}) {
   const {token} = useAuth();
   const [roleFilter, setRoleFilter] = useState<'all' | 'student' | 'ngo'>('all');
   const [statusFilter, setStatusFilter] = useState<string>('pending');
+  const [verificationStateFilter, setVerificationStateFilter] = useState<string>('all');
+  const [searchQ, setSearchQ] = useState<string>('');
   const [items, setItems] = useState<VerificationQueueItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [exceptionTargetUserId, setExceptionTargetUserId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionBanner, setActionBanner] = useState<{
@@ -128,6 +165,8 @@ export function AdminVerificationDashboard() {
     blobUrl: string;
   } | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [docReviewNotes, setDocReviewNotes] = useState<Record<string, string>>({});
+  const [docReviewSubmitting, setDocReviewSubmitting] = useState<string | null>(null);
 
   // NGO verification log form (Manual review with mandatory remarks & supporting evidence)
   const [verificationSource, setVerificationSource] = useState('MCA');
@@ -195,6 +234,9 @@ export function AdminVerificationDashboard() {
         fetchAdminVerifications(token, roleFilter, statusFilter, {
           page: queuePage,
           limit: 20,
+          q: searchQ.trim() || undefined,
+          verificationState:
+            verificationStateFilter !== 'all' ? verificationStateFilter : undefined,
         }),
         fetchAdminAuditLogs(token, {
           page: auditPage,
@@ -244,6 +286,8 @@ export function AdminVerificationDashboard() {
     token,
     roleFilter,
     statusFilter,
+    verificationStateFilter,
+    searchQ,
     queuePage,
     auditPage,
     auditActionFilter,
@@ -254,6 +298,28 @@ export function AdminVerificationDashboard() {
   useEffect(() => {
     void loadQueue();
   }, [loadQueue]);
+
+  useEffect(() => {
+    if (!deepLinkTarget) return;
+    if (deepLinkTarget.userId) {
+      setExceptionTargetUserId(deepLinkTarget.userId);
+    }
+    const targetId =
+      deepLinkTarget.tab === 'analytics'
+        ? 'admin-section-analytics'
+        : deepLinkTarget.tab === 'recruitment'
+          ? 'admin-section-recruitment'
+          : deepLinkTarget.tab === 'automation'
+            ? 'admin-section-automation'
+            : deepLinkTarget.tab === 'exceptions'
+              ? 'admin-section-exceptions'
+              : null;
+    if (targetId) {
+      setTimeout(() => {
+        document.getElementById(targetId)?.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }, 80);
+    }
+  }, [deepLinkTarget?.seq, deepLinkTarget]);
 
   useAutoRefresh(loadQueue, {intervalMs: 45_000});
 
@@ -332,6 +398,39 @@ export function AdminVerificationDashboard() {
       });
     } finally {
       setPreviewLoading(false);
+    }
+  }
+
+  async function handleReviewDocument(
+    userId: string,
+    docId: string,
+    decision: 'approved' | 'rejected' | 'replacement_requested'
+  ) {
+    const note = (docReviewNotes[docId] || '').trim();
+    if (decision !== 'approved' && note.length < 5) {
+      setActionBanner({
+        type: 'error',
+        text: 'Enter a clear review note (at least 5 characters) before rejecting or requesting a replacement.',
+      });
+      return;
+    }
+    setDocReviewSubmitting(docId);
+    setActionBanner(null);
+    try {
+      const res = await reviewAdminDocumentApi(token, userId, docId, {
+        decision,
+        note: note || undefined,
+      });
+      setActionBanner({type: 'success', text: res.message});
+      setDocReviewNotes((prev) => ({...prev, [docId]: ''}));
+      await loadQueue();
+    } catch (err) {
+      setActionBanner({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Document review failed.',
+      });
+    } finally {
+      setDocReviewSubmitting(null);
     }
   }
 
@@ -674,51 +773,88 @@ export function AdminVerificationDashboard() {
       )}
 
       {/* Filters */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-1 p-1 bg-surface-muted border border-border-subtle rounded-lg">
-          {(['all', 'student', 'ngo'] as const).map((r) => (
-            <button
-              key={r}
-              type="button"
-              onClick={() => {
-                setRoleFilter(r);
-                setQueuePage(1);
-              }}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors capitalize cursor-pointer ${
-                roleFilter === r
-                  ? 'bg-surface text-ink-primary shadow-sm'
-                  : 'text-ink-secondary hover:text-ink-primary'
-              }`}
-            >
-              {r === 'all' ? 'All Roles' : r === 'ngo' ? 'NGOs' : 'Students'}
-            </button>
-          ))}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-1 p-1 bg-surface-muted border border-border-subtle rounded-lg">
+            {(['all', 'student', 'ngo'] as const).map((r) => (
+              <button
+                key={r}
+                type="button"
+                onClick={() => {
+                  setRoleFilter(r);
+                  setQueuePage(1);
+                }}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors capitalize cursor-pointer ${
+                  roleFilter === r
+                    ? 'bg-surface text-ink-primary shadow-sm'
+                    : 'text-ink-secondary hover:text-ink-primary'
+                }`}
+              >
+                {r === 'all' ? 'All Roles' : r === 'ngo' ? 'NGOs' : 'Students'}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-surface-muted border border-border-subtle rounded-lg">
+            {[
+              {id: 'pending', label: 'Pending'},
+              {id: 'more_docs_needed', label: 'Docs Requested'},
+              {id: 'approved', label: 'Approved'},
+              {id: 'rejected', label: 'Rejected'},
+              {id: 'all', label: 'All'},
+            ].map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => {
+                  setStatusFilter(s.id);
+                  setQueuePage(1);
+                }}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                  statusFilter === s.id
+                    ? 'bg-surface text-ink-primary shadow-sm'
+                    : 'text-ink-secondary hover:text-ink-primary'
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-surface-muted border border-border-subtle rounded-lg">
-          {[
-            {id: 'pending', label: 'Pending'},
-            {id: 'more_docs_needed', label: 'Docs Requested'},
-            {id: 'approved', label: 'Approved'},
-            {id: 'rejected', label: 'Rejected'},
-            {id: 'all', label: 'All'},
-          ].map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              onClick={() => {
-                setStatusFilter(s.id);
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative flex-1 min-w-[240px]">
+            <Search className="h-3.5 w-3.5 text-ink-secondary absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQ}
+              onChange={(e) => {
+                setSearchQ(e.target.value);
                 setQueuePage(1);
               }}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                statusFilter === s.id
-                  ? 'bg-surface text-ink-primary shadow-sm'
-                  : 'text-ink-secondary hover:text-ink-primary'
-              }`}
-            >
-              {s.label}
-            </button>
-          ))}
+              placeholder="Search by Volunteerly ID (VOL-STU-... / VOL-NGO-...), name, email, roll no., or reg. no."
+              aria-label="Search verification queue"
+              className="w-full rounded-lg border border-border-subtle bg-surface pl-9 pr-3 py-2 text-xs text-ink-primary placeholder:text-ink-secondary"
+            />
+          </div>
+          <select
+            aria-label="Filter by verification workflow state"
+            value={verificationStateFilter}
+            onChange={(e) => {
+              setVerificationStateFilter(e.target.value);
+              setQueuePage(1);
+            }}
+            className="rounded-lg border border-border-subtle bg-surface px-3 py-2 text-xs text-ink-primary"
+          >
+            <option value="all">All Workflow States</option>
+            <option value="pending">Pending</option>
+            <option value="under_review">Under Review</option>
+            <option value="verified">Verified</option>
+            <option value="rejected">Rejected</option>
+            <option value="re_verification_required">Re-verification Required</option>
+            <option value="suspended">Suspended</option>
+            <option value="revoked">Revoked</option>
+          </select>
         </div>
       </div>
 
@@ -775,12 +911,31 @@ export function AdminVerificationDashboard() {
                         {item.user.role}
                       </span>
                     </div>
-                    <div className="text-xs text-ink-secondary mt-1 flex flex-wrap items-center gap-x-2">
-                      <span>{item.user.email}</span>
+                    <div className="text-xs text-ink-secondary mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      {item.user.uniquePlatformId && (
+                        <>
+                          <span className="font-mono font-medium text-ink-primary">
+                            {item.user.uniquePlatformId}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                        </>
+                      )}
+                      <span className="truncate">{item.user.email}</span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono">{identifier || 'N/A'}</span>
                       <span aria-hidden="true">·</span>
-                      <span className="capitalize">{item.user.status.replace(/_/g, ' ')}</span>
+                      <span className="capitalize">
+                        {item.user.status.replace(/_/g, ' ')}
+                      </span>
+                      {item.user.verificationState && (
+                        <span
+                          className={`ml-auto px-1.5 py-0.5 rounded border text-[10px] font-medium capitalize ${getWorkflowToneClass(
+                            item.user.verificationState
+                          )}`}
+                        >
+                          {item.user.verificationState.replace(/_/g, ' ')}
+                        </span>
+                      )}
                     </div>
                   </button>
                 );
@@ -840,12 +995,21 @@ export function AdminVerificationDashboard() {
                     <span>{selected.user.email}</span>
                     <span aria-hidden="true">·</span>
                     <span className="capitalize">
-                      Status: {selected.user.status.replace(/_/g, ' ')}
+                      Account: {selected.user.status.replace(/_/g, ' ')}
                     </span>
+                    {selected.user.verificationState && (
+                      <span
+                        className={`px-2 py-0.5 rounded border text-[11px] font-medium capitalize ${getWorkflowToneClass(
+                          selected.user.verificationState
+                        )}`}
+                      >
+                        Workflow: {selected.user.verificationState.replace(/_/g, ' ')}
+                      </span>
+                    )}
                     {selected.user.uniquePlatformId && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="font-mono text-ink-primary">
+                        <span className="font-mono font-medium text-ink-primary">
                           ID: {selected.user.uniquePlatformId}
                         </span>
                       </>
@@ -874,6 +1038,111 @@ export function AdminVerificationDashboard() {
                     >
                       Reissue 48h Temp Password
                     </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Verification Badges & Status Summary */}
+              <div className="rounded-lg border border-border-subtle bg-canvas p-3.5 space-y-2.5">
+                <VerificationBadges
+                  badges={selected.verificationBadges || []}
+                  workflowState={selected.user.verificationState || 'pending'}
+                  expiresAt={selected.user.verificationExpiresAt || null}
+                />
+                {selected.user.role === 'student' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-border-subtle text-xs">
+                    <div className="flex items-center justify-between gap-2 rounded-md border border-border-subtle bg-surface px-3 py-2">
+                      <span className="text-ink-secondary">College ID / Bonafide</span>
+                      <span
+                        className={`px-2 py-0.5 rounded border text-[11px] font-medium capitalize ${getWorkflowToneClass(
+                          (selected.profile as StudentProfileDto | null)?.collegeVerificationStatus || 'pending'
+                        )}`}
+                      >
+                        {(
+                          (selected.profile as StudentProfileDto | null)?.collegeVerificationStatus || 'pending'
+                        ).replace(/_/g, ' ')}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 rounded-md border border-border-subtle bg-surface px-3 py-2">
+                      <span className="text-ink-secondary">Privacy-Safe Identity</span>
+                      <span
+                        className={`px-2 py-0.5 rounded border text-[11px] font-medium capitalize ${getWorkflowToneClass(
+                          selected.user.identityVerification?.status || 'pending'
+                        )}`}
+                      >
+                        {(selected.user.identityVerification?.status || 'not_started').replace(/_/g, ' ')}
+                      </span>
+                    </div>
+                    {selected.user.identityVerification && (
+                      <div className="sm:col-span-2 text-[11px] text-ink-secondary flex flex-wrap gap-x-3 gap-y-1 px-1">
+                        <span>
+                          Method:{' '}
+                          <strong className="text-ink-primary capitalize">
+                            {selected.user.identityVerification.method.replace(/_/g, ' ')}
+                          </strong>
+                        </span>
+                        <span>
+                          Consent:{' '}
+                          <strong className="text-ink-primary">
+                            {selected.user.identityVerification.consentGiven ? 'Granted' : 'Not given'}
+                          </strong>
+                        </span>
+                        {selected.user.identityVerification.maskedLast4 && (
+                          <span className="font-mono">
+                            Masked: XXXX-XXXX-{selected.user.identityVerification.maskedLast4}
+                          </span>
+                        )}
+                        {selected.user.identityVerification.providerReference && (
+                          <span className="font-mono">
+                            Ref: {selected.user.identityVerification.providerReference}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {selected.user.role === 'ngo' && selectedNgoProfile && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-border-subtle text-xs">
+                    {[
+                      {
+                        label: '1. Registration Documents',
+                        status: selectedNgoProfile.registrationVerificationStatus || 'pending',
+                      },
+                      {
+                        label: '2. Identity & Org Details',
+                        status: selectedNgoProfile.identityDetailsVerificationStatus || 'pending',
+                      },
+                      {
+                        label: '3. Authorized Representative',
+                        status: selectedNgoProfile.representativeVerificationStatus || 'pending',
+                      },
+                      {
+                        label: '4. Signing Authority Proof',
+                        status: selectedNgoProfile.signingAuthorityVerificationStatus || 'pending',
+                      },
+                    ].map((req) => (
+                      <div
+                        key={req.label}
+                        className="flex items-center justify-between gap-2 rounded-md border border-border-subtle bg-surface px-3 py-2"
+                      >
+                        <span className="text-ink-secondary">{req.label}</span>
+                        <span
+                          className={`px-2 py-0.5 rounded border text-[11px] font-medium capitalize shrink-0 ${getWorkflowToneClass(
+                            req.status
+                          )}`}
+                        >
+                          {req.status.replace(/_/g, ' ')}
+                        </span>
+                      </div>
+                    ))}
+                    {selectedNgoProfile.signingAuthorityProofNote && (
+                      <div className="sm:col-span-2 text-[11px] text-ink-secondary px-1">
+                        Signing authority note:{' '}
+                        <span className="text-ink-primary">
+                          {selectedNgoProfile.signingAuthorityProofNote}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -1011,48 +1280,234 @@ export function AdminVerificationDashboard() {
                 </div>
               )}
 
-              {/* Private Documents */}
-              <div className="space-y-2.5">
-                <h3 className="text-sm font-semibold text-ink-primary">
-                  Private Cloudinary Verification Documents
-                </h3>
-                <div className="divide-y divide-border-subtle border border-border-subtle rounded-lg">
-                  {(selected.profile?.documents || []).map((doc) => (
-                    <div
-                      key={doc._id}
-                      className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+                {selected.user.role === 'ngo' && selected.user.identityVerification && (
+                  <div className="pt-2 border-t border-border-subtle text-[11px] text-ink-secondary flex flex-wrap items-center gap-x-3 gap-y-1 px-1">
+                    <span>
+                      Representative Identity:{' '}
+                      <strong className="text-ink-primary capitalize">
+                        {selected.user.identityVerification.status.replace(/_/g, ' ')}
+                      </strong>
+                    </span>
+                    <span>
+                      Method:{' '}
+                      <strong className="text-ink-primary capitalize">
+                        {selected.user.identityVerification.method.replace(/_/g, ' ')}
+                      </strong>
+                    </span>
+                    <span>
+                      Consent:{' '}
+                      <strong className="text-ink-primary">
+                        {selected.user.identityVerification.consentGiven ? 'Granted' : 'Not given'}
+                      </strong>
+                    </span>
+                    {selected.user.identityVerification.maskedLast4 && (
+                      <span className="font-mono">
+                        Masked: XXXX-XXXX-{selected.user.identityVerification.maskedLast4}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+              {/* Private Documents & Mandatory Checklist */}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-ink-primary">
+                    Mandatory Document Checklist &amp; Private Review
+                  </h3>
+                  {selected.documentChecklist && (
+                    <span
+                      className={`px-2 py-0.5 rounded border text-[11px] font-medium ${
+                        selected.documentChecklist.allApproved
+                          ? 'bg-[#F0FDF4] text-[#166534] border-[#BBF7D0]'
+                          : selected.documentChecklist.complete
+                            ? 'bg-[#EFF6FF] text-[#1D4ED8] border-[#BFDBFE]'
+                            : 'bg-[#FEF2F2] text-[#991B1B] border-[#FECACA]'
+                      }`}
                     >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <FileText className="h-4 w-4 text-sage shrink-0" />
-                        <div className="truncate">
-                          <span className="font-medium text-ink-primary">
-                            {doc.originalName}
+                      {selected.documentChecklist.allApproved
+                        ? 'All mandatory docs approved'
+                        : selected.documentChecklist.complete
+                          ? 'All uploaded · Pending review'
+                          : `${selected.documentChecklist.missing.length} missing`}
+                    </span>
+                  )}
+                </div>
+
+                {selected.documentChecklist && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                    {selected.documentChecklist.slots.map((slot) => {
+                      const slotTone =
+                        slot.status === 'approved'
+                          ? 'bg-[#F0FDF4] text-[#166534] border-[#BBF7D0]'
+                          : slot.status === 'missing' || slot.status === 'rejected'
+                            ? 'bg-[#FEF2F2] text-[#991B1B] border-[#FECACA]'
+                            : slot.status === 'replacement_requested'
+                              ? 'bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]'
+                              : 'bg-surface-muted text-ink-secondary border-border-subtle';
+                      return (
+                        <div
+                          key={slot.key}
+                          className="rounded-lg border border-border-subtle bg-canvas px-3 py-2 flex items-center justify-between gap-2"
+                        >
+                          <span className="text-ink-primary font-medium truncate">
+                            {slot.label}
                           </span>
-                          <span className="text-ink-secondary ml-2">
-                            {doc.docType.replace(/_/g, ' ')} ·{' '}
-                            {(doc.bytes / 1024).toFixed(1)} KB
+                          <span
+                            className={`px-2 py-0.5 rounded border text-[10px] font-medium capitalize shrink-0 ${slotTone}`}
+                          >
+                            {slot.status.replace(/_/g, ' ')}
                           </span>
                         </div>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={previewLoading}
-                        onClick={() =>
-                          void handlePreviewDocument(
-                            selected.user.id,
-                            doc._id,
-                            doc.originalName
-                          )
-                        }
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-border-subtle bg-surface-muted text-ink-primary hover:bg-[#EAEAE5] shrink-0 cursor-pointer"
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        <span>Inspect</span>
-                      </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="divide-y divide-border-subtle border border-border-subtle rounded-lg">
+                  {(selected.profile?.documents || []).length === 0 ? (
+                    <div className="p-4 text-xs text-ink-secondary">
+                      No documents uploaded yet.
                     </div>
-                  ))}
+                  ) : (
+                    (selected.profile?.documents || []).map((doc) => {
+                      const docStatus = doc.verificationStatus || 'pending';
+                      const docTone =
+                        docStatus === 'approved'
+                          ? 'bg-[#F0FDF4] text-[#166534] border-[#BBF7D0]'
+                          : docStatus === 'rejected'
+                            ? 'bg-[#FEF2F2] text-[#991B1B] border-[#FECACA]'
+                            : docStatus === 'replacement_requested'
+                              ? 'bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]'
+                              : 'bg-surface-muted text-ink-secondary border-border-subtle';
+                      const isBusy = docReviewSubmitting === doc._id;
+                      return (
+                        <div key={doc._id} className="p-3.5 space-y-2.5 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <FileText className="h-4 w-4 text-sage shrink-0" />
+                              <div className="min-w-0">
+                                <div className="font-medium text-ink-primary truncate">
+                                  {doc.originalName}
+                                </div>
+                                <div className="text-[11px] text-ink-secondary">
+                                  {doc.docType.replace(/_/g, ' ')} ·{' '}
+                                  {(doc.bytes / 1024).toFixed(1)} KB · Restricted
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span
+                                className={`px-2 py-0.5 rounded border text-[10px] font-medium capitalize ${docTone}`}
+                              >
+                                {docStatus.replace(/_/g, ' ')}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={previewLoading}
+                                onClick={() =>
+                                  void handlePreviewDocument(
+                                    selected.user.id,
+                                    doc._id,
+                                    doc.originalName
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-border-subtle bg-surface-muted text-ink-primary hover:bg-[#EAEAE5] cursor-pointer"
+                              >
+                                <Eye className="h-3.5 w-3.5" />
+                                <span>Inspect</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          {doc.reviewNote && (
+                            <p className="text-[11px] text-ink-secondary bg-canvas rounded border border-border-subtle px-2.5 py-1.5">
+                              Last review note:{' '}
+                              <span className="text-ink-primary">{doc.reviewNote}</span>
+                            </p>
+                          )}
+
+                          <div className="flex flex-col sm:flex-row gap-2">
+                            <input
+                              type="text"
+                              value={docReviewNotes[doc._id] || ''}
+                              onChange={(e) =>
+                                setDocReviewNotes((prev) => ({
+                                  ...prev,
+                                  [doc._id]: e.target.value,
+                                }))
+                              }
+                              placeholder="Review note (required for reject / replacement, min 5 chars)"
+                              className="flex-1 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-[11px]"
+                            />
+                            <div className="flex flex-wrap gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  void handleReviewDocument(selected.user.id, doc._id, 'approved')
+                                }
+                                className="px-2.5 py-1.5 rounded-md bg-sage text-white text-[11px] font-medium hover:bg-sage-hover disabled:opacity-50 cursor-pointer"
+                              >
+                                Approve
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  void handleReviewDocument(
+                                    selected.user.id,
+                                    doc._id,
+                                    'replacement_requested'
+                                  )
+                                }
+                                className="px-2.5 py-1.5 rounded-md border border-[#FDE68A] bg-[#FFFBEB] text-[#92400E] text-[11px] font-medium disabled:opacity-50 cursor-pointer"
+                              >
+                                Request Replacement
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  void handleReviewDocument(selected.user.id, doc._id, 'rejected')
+                                }
+                                className="px-2.5 py-1.5 rounded-md border border-[#FECACA] bg-[#FEF2F2] text-[#991B1B] text-[11px] font-medium disabled:opacity-50 cursor-pointer"
+                              >
+                                Reject
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
               </div>
+
+              {/* Verification History */}
+              {selected.user.verificationHistory && selected.user.verificationHistory.length > 0 && (
+                <div className="space-y-2">
+                  <h3 className="text-sm font-semibold text-ink-primary">
+                    Verification History ({selected.user.verificationHistory.length})
+                  </h3>
+                  <div className="max-h-48 overflow-y-auto divide-y divide-border-subtle border border-border-subtle rounded-lg bg-canvas">
+                    {selected.user.verificationHistory.slice(0, 10).map((entry, idx) => (
+                      <div key={`${entry.changedAt}-${idx}`} className="px-3.5 py-2 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-medium text-ink-primary capitalize">
+                            {entry.fromState.replace(/_/g, ' ')} &rarr; {entry.toState.replace(/_/g, ' ')}
+                          </span>
+                          <span className="text-[11px] font-mono text-ink-secondary">
+                            {entry.actorRole} · {new Date(entry.changedAt).toLocaleString()}
+                          </span>
+                        </div>
+                        {entry.reason && (
+                          <p className="text-[11px] text-ink-secondary mt-0.5">{entry.reason}</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Multi-Source Official Government Verification & Comparison */}
               {selected.user.role === 'ngo' && (
@@ -1786,16 +2241,49 @@ export function AdminVerificationDashboard() {
       <AdminEngagementMonitoringPanel token={token} />
 
       {/* Admin-only Platform Analytics, Impact Verification & Feedback Moderation */}
-      <AdminAnalyticsModerationPanel token={token} />
+      <div id="admin-section-analytics">
+        <AdminAnalyticsModerationPanel token={token} />
+      </div>
 
       {/* Admin-only Recruitment Timeline, Extension & Outdoor Safety Oversight */}
-      <AdminRecruitmentOversightPanel token={token} />
+      <div id="admin-section-recruitment">
+        <AdminRecruitmentOversightPanel token={token} />
+      </div>
 
       {/* Admin-only Workflow Automation Engine & Exception Review Queue */}
-      <AdminAutomationPanel token={token} />
+      <div id="admin-section-automation">
+        <AdminAutomationPanel token={token} />
+      </div>
 
       {/* Admin-only Unified Exception Queue & Verification Workflow Controls */}
-      <AdminExceptionQueuePanel token={token} />
+      <div id="admin-section-exceptions">
+        <AdminExceptionQueuePanel
+          token={token}
+          selectedApplicantId={
+            exceptionTargetUserId || selected?.user.uniquePlatformId || selected?.user.id || null
+          }
+          onVerificationChanged={() => void loadQueue()}
+          onNavigateDeepLink={(deepLink) => {
+            try {
+              const parsed = new URL(deepLink, window.location.origin);
+              const tab = parsed.searchParams.get('tab');
+              const uid = parsed.searchParams.get('userId');
+              if (uid) setExceptionTargetUserId(uid);
+              const targetId =
+                tab === 'analytics'
+                  ? 'admin-section-analytics'
+                  : tab === 'recruitment'
+                    ? 'admin-section-recruitment'
+                    : tab === 'automation'
+                      ? 'admin-section-automation'
+                      : 'admin-section-exceptions';
+              document.getElementById(targetId)?.scrollIntoView({behavior: 'smooth', block: 'start'});
+            } catch {
+              // Ignore malformed link
+            }
+          }}
+        />
+      </div>
 
       {/* Admin-only Event-Day QR Attendance Oversight */}
       <AdminQrOversightPanel token={token} />

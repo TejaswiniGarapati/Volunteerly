@@ -252,10 +252,20 @@ export function RegistrationPortal() {
   const [department, setDepartment] = useState('');
   const [yearOfStudy, setYearOfStudy] = useState('2nd Year');
   const [studentRollNumber, setStudentRollNumber] = useState('');
-  const [studentDocType, setStudentDocType] = useState<'college_id_card' | 'bonafide_certificate'>('college_id_card');
+  const [studentDocType, setStudentDocType] = useState<
+    'college_id_card' | 'bonafide_certificate' | 'letter_of_conduct'
+  >('college_id_card');
+  const [studentAcademicFile, setStudentAcademicFile] = useState<File | null>(null);
+  const [studentIdentityMethod, setStudentIdentityMethod] = useState<
+    'masked_aadhaar' | 'alternative_identity_proof'
+  >('masked_aadhaar');
+  const [studentIdentityFile, setStudentIdentityFile] = useState<File | null>(null);
+  const [studentMaskedConfirmed, setStudentMaskedConfirmed] = useState(false);
+  const [studentMaskedLast4, setStudentMaskedLast4] = useState('');
+  const [studentAltReason, setStudentAltReason] = useState('');
+  const [studentIdentityConsent, setStudentIdentityConsent] = useState(false);
   const [skills, setSkills] = useState('');
   const [bio, setBio] = useState('');
-  const [studentFiles, setStudentFiles] = useState<FileList | null>(null);
 
   // NGO fields
   const [organizationName, setOrganizationName] = useState('');
@@ -286,45 +296,105 @@ export function RegistrationPortal() {
   const [website, setWebsite] = useState('');
   const [missionStatement, setMissionStatement] = useState('');
   const [ngoDocType, setNgoDocType] = useState('registration_certificate');
-  const [ngoFiles, setNgoFiles] = useState<FileList | null>(null);
+  const [ngoRegistrationFile, setNgoRegistrationFile] = useState<File | null>(null);
+  const [ngoIdentityMethod, setNgoIdentityMethod] = useState<
+    'masked_aadhaar' | 'alternative_identity_proof'
+  >('masked_aadhaar');
+  const [ngoIdentityFile, setNgoIdentityFile] = useState<File | null>(null);
+  const [ngoMaskedConfirmed, setNgoMaskedConfirmed] = useState(false);
+  const [ngoMaskedLast4, setNgoMaskedLast4] = useState('');
+  const [ngoAltReason, setNgoAltReason] = useState('');
+  const [ngoIdentityConsent, setNgoIdentityConsent] = useState(false);
+  const [ngoSigningAuthorityFile, setNgoSigningAuthorityFile] = useState<File | null>(null);
 
-  function validateSelectedFiles(files: FileList | null): string | null {
-    if (!files || files.length === 0) {
-      return 'Please select a proof document to upload.';
+  function containsFullAadhaarClient(value: string): boolean {
+    const trimmed = value.trim();
+    if (!trimmed) return false;
+    return /\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/.test(trimmed) || /\d{12}/.test(trimmed.replace(/[\s-]/g, ''));
+  }
+
+  function validateSingleFile(file: File | null, label: string): string | null {
+    if (!file) return `${label} is required.`;
+    if (file.size === 0) return `${label} ("${file.name}") is empty (0 bytes).`;
+    if (file.size > 5 * 1024 * 1024) {
+      return `${label} ("${file.name}") exceeds the 5 MB limit.`;
     }
-    if (files.length > 5) {
-      return 'You can upload at most 5 documents at once.';
+    const lower = file.name.toLowerCase();
+    if (
+      !lower.endsWith('.pdf') &&
+      !lower.endsWith('.jpg') &&
+      !lower.endsWith('.jpeg') &&
+      !lower.endsWith('.png')
+    ) {
+      return `${label} must be a PDF, JPG, or PNG file.`;
     }
-    for (const file of Array.from(files)) {
-      if (file.size === 0) {
-        return `File "${file.name}" is empty (0 bytes).`;
-      }
-      if (file.size > 5 * 1024 * 1024) {
-        return `File "${file.name}" exceeds the 5 MB limit (${(
-          file.size /
-          (1024 * 1024)
-        ).toFixed(1)} MB).`;
-      }
-      const lower = file.name.toLowerCase();
-      if (
-        !lower.endsWith('.pdf') &&
-        !lower.endsWith('.jpg') &&
-        !lower.endsWith('.jpeg') &&
-        !lower.endsWith('.png')
-      ) {
-        return `File "${file.name}" must be a PDF, JPG, or PNG document.`;
-      }
+    if (containsFullAadhaarClient(file.name)) {
+      return `Filename for ${label} appears to contain a full 12-digit Aadhaar number. Rename it and upload only a masked copy.`;
     }
     return null;
   }
-
   async function handleStudentSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
     setSuccessMsg(null);
-    const fileError = validateSelectedFiles(studentFiles);
-    if (fileError || !studentFiles) {
-      setError(fileError || 'Upload your College ID Card or Bonafide Certificate.');
+
+    const missing: string[] = [];
+    if (!studentAcademicFile) {
+      missing.push('College ID Card, Bonafide Certificate, or Letter of Conduct');
+    }
+    if (!studentIdentityFile) {
+      missing.push(
+        studentIdentityMethod === 'masked_aadhaar'
+          ? 'Masked Aadhaar document'
+          : 'Alternative identity verification document'
+      );
+    }
+    if (missing.length > 0) {
+      setError(`Missing mandatory documents: ${missing.join(' and ')}.`);
+      return;
+    }
+
+    const acadErr = validateSingleFile(studentAcademicFile, 'Academic proof document');
+    if (acadErr) {
+      setError(acadErr);
+      return;
+    }
+    const idErr = validateSingleFile(
+      studentIdentityFile,
+      studentIdentityMethod === 'masked_aadhaar'
+        ? 'Masked Aadhaar document'
+        : 'Alternative identity document'
+    );
+    if (idErr) {
+      setError(idErr);
+      return;
+    }
+    if (!studentIdentityConsent) {
+      setError('Please provide explicit consent for privacy-preserving identity verification.');
+      return;
+    }
+    if (studentIdentityMethod === 'masked_aadhaar') {
+      if (!studentMaskedConfirmed) {
+        setError(
+          'Confirm that your uploaded Aadhaar copy is masked (first 8 digits hidden/redacted).'
+        );
+        return;
+      }
+      if (studentMaskedLast4.trim() && !/^\d{4}$/.test(studentMaskedLast4.trim())) {
+        setError('Optional Aadhaar last 4 digits must be exactly 4 digits.');
+        return;
+      }
+    } else if (studentAltReason.trim().length < 10) {
+      setError('Provide at least 10 characters explaining why you are using alternative verification.');
+      return;
+    }
+    if (
+      containsFullAadhaarClient(studentAltReason) ||
+      containsFullAadhaarClient(studentMaskedLast4) ||
+      containsFullAadhaarClient(bio) ||
+      containsFullAadhaarClient(skills)
+    ) {
+      setError('Do not enter full 12-digit Aadhaar numbers in any text field.');
       return;
     }
 
@@ -337,9 +407,19 @@ export function RegistrationPortal() {
     fd.append('yearOfStudy', yearOfStudy);
     fd.append('studentRollNumber', studentRollNumber);
     fd.append('docType', studentDocType);
+    fd.append('academicDocType', studentDocType);
+    fd.append('identityDocType', studentIdentityMethod);
+    fd.append('identityConsent', 'true');
+    if (studentIdentityMethod === 'masked_aadhaar') {
+      fd.append('maskedAadhaarConfirmed', 'true');
+      if (studentMaskedLast4.trim()) fd.append('maskedLast4', studentMaskedLast4.trim());
+    } else {
+      fd.append('alternativeIdentityReason', studentAltReason.trim());
+    }
     fd.append('skills', skills);
     fd.append('bio', bio);
-    Array.from(studentFiles).forEach((f) => fd.append('documents', f));
+    fd.append('academicProof', studentAcademicFile!);
+    fd.append('identityProof', studentIdentityFile!);
 
     setSubmitting(true);
     try {
@@ -356,11 +436,73 @@ export function RegistrationPortal() {
     e.preventDefault();
     setError(null);
     setSuccessMsg(null);
-    const fileError = validateSelectedFiles(ngoFiles);
-    if (fileError || !ngoFiles) {
-      setError(
-        fileError || 'Upload at least one supporting legal registration document.'
+
+    const missing: string[] = [];
+    if (!ngoRegistrationFile) {
+      missing.push('Official NGO registration proof');
+    }
+    if (!ngoIdentityFile) {
+      missing.push(
+        ngoIdentityMethod === 'masked_aadhaar'
+          ? 'Representative masked Aadhaar document'
+          : 'Representative alternative identity document'
       );
+    }
+    if (!ngoSigningAuthorityFile) {
+      missing.push('Separate signing-authority proof');
+    }
+    if (missing.length > 0) {
+      setError(`Missing mandatory documents: ${missing.join(', ')}.`);
+      return;
+    }
+
+    const regErr = validateSingleFile(ngoRegistrationFile, 'NGO registration proof');
+    if (regErr) {
+      setError(regErr);
+      return;
+    }
+    const idErr = validateSingleFile(
+      ngoIdentityFile,
+      ngoIdentityMethod === 'masked_aadhaar'
+        ? 'Representative masked Aadhaar'
+        : 'Representative alternative identity proof'
+    );
+    if (idErr) {
+      setError(idErr);
+      return;
+    }
+    const sigErr = validateSingleFile(ngoSigningAuthorityFile, 'Signing-authority proof');
+    if (sigErr) {
+      setError(sigErr);
+      return;
+    }
+    if (!ngoIdentityConsent) {
+      setError(
+        'Please provide explicit consent for privacy-preserving representative identity verification.'
+      );
+      return;
+    }
+    if (ngoIdentityMethod === 'masked_aadhaar') {
+      if (!ngoMaskedConfirmed) {
+        setError(
+          'Confirm that the representative Aadhaar copy is masked (first 8 digits hidden/redacted).'
+        );
+        return;
+      }
+      if (ngoMaskedLast4.trim() && !/^\d{4}$/.test(ngoMaskedLast4.trim())) {
+        setError('Optional Aadhaar last 4 digits must be exactly 4 digits.');
+        return;
+      }
+    } else if (ngoAltReason.trim().length < 10) {
+      setError('Provide at least 10 characters explaining why alternative verification is used.');
+      return;
+    }
+    if (
+      containsFullAadhaarClient(ngoAltReason) ||
+      containsFullAadhaarClient(ngoMaskedLast4) ||
+      containsFullAadhaarClient(missionStatement)
+    ) {
+      setError('Do not enter full 12-digit Aadhaar numbers in any text field.');
       return;
     }
 
@@ -400,7 +542,18 @@ export function RegistrationPortal() {
     fd.append('website', website);
     fd.append('missionStatement', missionStatement);
     fd.append('docType', ngoDocType);
-    Array.from(ngoFiles).forEach((f) => fd.append('documents', f));
+    fd.append('registrationDocType', ngoDocType);
+    fd.append('identityDocType', ngoIdentityMethod);
+    fd.append('identityConsent', 'true');
+    if (ngoIdentityMethod === 'masked_aadhaar') {
+      fd.append('maskedAadhaarConfirmed', 'true');
+      if (ngoMaskedLast4.trim()) fd.append('maskedLast4', ngoMaskedLast4.trim());
+    } else {
+      fd.append('alternativeIdentityReason', ngoAltReason.trim());
+    }
+    fd.append('registrationProof', ngoRegistrationFile!);
+    fd.append('identityProof', ngoIdentityFile!);
+    fd.append('signingAuthorityProof', ngoSigningAuthorityFile!);
 
     setSubmitting(true);
     try {
@@ -587,19 +740,185 @@ export function RegistrationPortal() {
               className="w-full rounded-lg border border-border-subtle bg-canvas px-3.5 py-2 text-sm focus:outline-none focus:border-sage"
             />
           </div>
-          <div className="md:col-span-2 space-y-1.5">
-            <label className="block text-xs font-medium text-ink-primary">
-              Upload College ID Card or Bonafide Certificate (PDF, JPG, PNG · max 5MB)
-            </label>
-            <input
-              type="file"
-              required
-              multiple
-              accept=".pdf,.jpg,.jpeg,.png"
-              onChange={(e) => setStudentFiles(e.target.files)}
-              className="w-full rounded-lg border border-border-subtle bg-canvas px-3.5 py-2 text-sm"
-            />
+
+          {/* Student Mandatory Document Uploads */}
+          <div className="md:col-span-2 rounded-xl border border-border-subtle bg-surface-muted p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-ink-primary">
+                  Mandatory Verification Documents (Both Required)
+                </h3>
+                <p className="text-[11px] text-ink-secondary mt-0.5">
+                  Stored privately in Cloudinary with restricted admin-only access. Uploading documents never grants verification badges automatically.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2 text-[11px] font-medium">
+                <span
+                  className={`px-2 py-0.5 rounded border ${
+                    studentAcademicFile
+                      ? 'bg-[#F0FDF4] text-[#166534] border-[#BBF7D0]'
+                      : 'bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]'
+                  }`}
+                >
+                  1. Academic Proof: {studentAcademicFile ? 'Ready' : 'Missing'}
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded border ${
+                    studentIdentityFile &&
+                    studentIdentityConsent &&
+                    (studentIdentityMethod === 'alternative_identity_proof'
+                      ? studentAltReason.trim().length >= 10
+                      : studentMaskedConfirmed)
+                      ? 'bg-[#F0FDF4] text-[#166534] border-[#BBF7D0]'
+                      : 'bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]'
+                  }`}
+                >
+                  2. Identity Proof:{' '}
+                  {studentIdentityFile ? 'File selected' : 'Missing'}
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-border-subtle bg-surface p-3.5 space-y-2.5">
+              <div className="text-xs font-semibold text-ink-primary">
+                Requirement 1 · Academic Proof (Upload at least one)
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <select
+                  aria-label="Academic proof document type"
+                  value={studentDocType}
+                  onChange={(e) =>
+                    setStudentDocType(
+                      e.target.value as
+                        | 'college_id_card'
+                        | 'bonafide_certificate'
+                        | 'letter_of_conduct'
+                    )
+                  }
+                  className="w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-xs focus:outline-none focus:border-sage"
+                >
+                  <option value="college_id_card">Official College ID Card</option>
+                  <option value="bonafide_certificate">Bonafide Certificate</option>
+                  <option value="letter_of_conduct">Letter of Conduct (LOC)</option>
+                </select>
+                <input
+                  type="file"
+                  required
+                  accept=".pdf,.jpg,.jpeg,.png"
+                  aria-label="Upload academic proof document"
+                  onChange={(e) => setStudentAcademicFile(e.target.files?.[0] || null)}
+                  className="w-full rounded-lg border border-border-subtle bg-canvas px-3 py-1.5 text-xs"
+                />
+              </div>
+              {studentAcademicFile ? (
+                <p className="text-[11px] text-[#166534]">
+                  Selected: {studentAcademicFile.name} ({(studentAcademicFile.size / 1024).toFixed(1)} KB)
+                </p>
+              ) : (
+                <p className="text-[11px] text-[#92400E]">
+                  Required: Upload PDF, JPG, or PNG (max 5 MB).
+                </p>
+              )}
+            </div>
+
+            <div className="rounded-lg border border-border-subtle bg-surface p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-ink-primary">
+                  Requirement 2 · Identity Verification (Masked Aadhaar or Alternative)
+                </div>
+                <select
+                  aria-label="Student identity verification method"
+                  value={studentIdentityMethod}
+                  onChange={(e) =>
+                    setStudentIdentityMethod(
+                      e.target.value as 'masked_aadhaar' | 'alternative_identity_proof'
+                    )
+                  }
+                  className="rounded-lg border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs"
+                >
+                  <option value="masked_aadhaar">Masked Aadhaar (Recommended)</option>
+                  <option value="alternative_identity_proof">
+                    Alternative Verification (Cannot provide Aadhaar)
+                  </option>
+                </select>
+              </div>
+
+              {studentIdentityMethod === 'masked_aadhaar' ? (
+                <div className="space-y-2.5">
+                  <p className="text-[11px] text-ink-secondary">
+                    Upload a <strong>masked Aadhaar</strong> with the first 8 digits hidden/redacted. Unmasked Aadhaar images and full 12-digit numbers are strictly rejected and never stored.
+                  </p>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <input
+                      type="file"
+                      required
+                      accept=".pdf,.jpg,.jpeg,.png"
+                      aria-label="Upload masked Aadhaar document"
+                      onChange={(e) => setStudentIdentityFile(e.target.files?.[0] || null)}
+                      className="w-full rounded-lg border border-border-subtle bg-canvas px-3 py-1.5 text-xs"
+                    />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={studentMaskedLast4}
+                      onChange={(e) =>
+                        setStudentMaskedLast4(e.target.value.replace(/\D/g, '').slice(0, 4))
+                      }
+                      placeholder="Optional last 4 digits only (e.g. 4321)"
+                      className="w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-xs font-mono"
+                    />
+                  </div>
+                  <label className="flex items-start gap-2 text-xs text-ink-primary cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={studentMaskedConfirmed}
+                      onChange={(e) => setStudentMaskedConfirmed(e.target.checked)}
+                      className="mt-0.5 h-3.5 w-3.5 accent-sage"
+                    />
+                    <span>
+                      I confirm this Aadhaar copy is masked (first 8 digits completely hidden/redacted).
+                    </span>
+                  </label>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <p className="text-[11px] text-ink-secondary">
+                    If you cannot provide Aadhaar, upload an alternative official ID (e.g., Passport, Voter ID, Driving License, or signed college identity letter) for manual admin review.
+                  </p>
+                  <input
+                    type="file"
+                    required
+                    accept=".pdf,.jpg,.jpeg,.png"
+                    aria-label="Upload alternative identity document"
+                    onChange={(e) => setStudentIdentityFile(e.target.files?.[0] || null)}
+                    className="w-full rounded-lg border border-border-subtle bg-canvas px-3 py-1.5 text-xs"
+                  />
+                  <textarea
+                    rows={2}
+                    required
+                    value={studentAltReason}
+                    onChange={(e) => setStudentAltReason(e.target.value)}
+                    placeholder="Briefly explain why you are using alternative identity verification (min 10 chars, do not enter any Aadhaar number)."
+                    className="w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-xs"
+                  />
+                </div>
+              )}
+
+              <label className="flex items-start gap-2 text-xs text-ink-primary cursor-pointer pt-1 border-t border-border-subtle">
+                <input
+                  type="checkbox"
+                  checked={studentIdentityConsent}
+                  onChange={(e) => setStudentIdentityConsent(e.target.checked)}
+                  className="mt-0.5 h-3.5 w-3.5 accent-sage"
+                />
+                <span>
+                  I explicitly consent to authorized Volunteerly administrators reviewing this restricted identity document solely for platform verification.
+                </span>
+              </label>
+            </div>
           </div>
+
           <div className="md:col-span-2">
             <button
               type="submit"
@@ -996,19 +1315,195 @@ export function RegistrationPortal() {
               className="w-full rounded-lg border border-border-subtle bg-canvas px-3.5 py-2 text-sm focus:outline-none focus:border-sage"
             />
           </div>
-          <div className="md:col-span-2 space-y-1.5">
-            <label className="block text-xs font-medium text-ink-primary">
-              Upload Supporting Legal Documents (PDF, JPG, PNG · max 5MB)
-            </label>
-            <input
-              type="file"
-              required
-              multiple
-              accept=".pdf,.jpg,.jpeg,.png"
-              onChange={(e) => setNgoFiles(e.target.files)}
-              className="w-full rounded-lg border border-border-subtle bg-canvas px-3.5 py-2 text-sm"
-            />
+          {/* NGO Mandatory Document Uploads */}
+          <div className="md:col-span-2 rounded-xl border border-border-subtle bg-surface-muted p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-ink-primary">
+                  Mandatory NGO Verification Documents (All 3 Required)
+                </h3>
+                <p className="text-[11px] text-ink-secondary mt-0.5">
+                  All documents are stored privately in Cloudinary with restricted admin-only access. Uploading documents never grants verification badges automatically.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2 text-[11px] font-medium">
+                <span
+                  className={`px-2 py-0.5 rounded border ${
+                    ngoRegistrationFile
+                      ? 'bg-[#F0FDF4] text-[#166534] border-[#BBF7D0]'
+                      : 'bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]'
+                  }`}
+                >
+                  1. Registration: {ngoRegistrationFile ? 'Ready' : 'Missing'}
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded border ${
+                    ngoIdentityFile
+                      ? 'bg-[#F0FDF4] text-[#166534] border-[#BBF7D0]'
+                      : 'bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]'
+                  }`}
+                >
+                  2. Rep Identity: {ngoIdentityFile ? 'Ready' : 'Missing'}
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded border ${
+                    ngoSigningAuthorityFile
+                      ? 'bg-[#F0FDF4] text-[#166534] border-[#BBF7D0]'
+                      : 'bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]'
+                  }`}
+                >
+                  3. Signing Proof: {ngoSigningAuthorityFile ? 'Ready' : 'Missing'}
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-border-subtle bg-surface p-3.5 space-y-2.5">
+              <div className="text-xs font-semibold text-ink-primary">
+                Requirement 1 · Official NGO Registration Proof
+              </div>
+              <input
+                type="file"
+                required
+                accept=".pdf,.jpg,.jpeg,.png"
+                aria-label="Upload NGO registration certificate"
+                onChange={(e) => setNgoRegistrationFile(e.target.files?.[0] || null)}
+                className="w-full rounded-lg border border-border-subtle bg-canvas px-3 py-1.5 text-xs"
+              />
+              {ngoRegistrationFile ? (
+                <p className="text-[11px] text-[#166534]">
+                  Selected: {ngoRegistrationFile.name} ({(ngoRegistrationFile.size / 1024).toFixed(1)} KB)
+                </p>
+              ) : (
+                <p className="text-[11px] text-[#92400E]">
+                  Required: Upload your selected {ngoDocType.replace(/_/g, ' ')} (PDF, JPG, or PNG · max 5 MB).
+                </p>
+              )}
+            </div>
+
+            <div className="rounded-lg border border-border-subtle bg-surface p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-ink-primary">
+                  Requirement 2 · NGO Head / Authorized Representative Identity
+                </div>
+                <select
+                  aria-label="Representative identity verification method"
+                  value={ngoIdentityMethod}
+                  onChange={(e) =>
+                    setNgoIdentityMethod(
+                      e.target.value as 'masked_aadhaar' | 'alternative_identity_proof'
+                    )
+                  }
+                  className="rounded-lg border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs"
+                >
+                  <option value="masked_aadhaar">Masked Aadhaar (Recommended)</option>
+                  <option value="alternative_identity_proof">
+                    Alternative Verification (Cannot provide Aadhaar)
+                  </option>
+                </select>
+              </div>
+
+              {ngoIdentityMethod === 'masked_aadhaar' ? (
+                <div className="space-y-2.5">
+                  <p className="text-[11px] text-ink-secondary">
+                    Upload a <strong>masked Aadhaar</strong> of the NGO head or authorized representative (first 8 digits hidden/redacted). Unmasked Aadhaar images and full 12-digit numbers are rejected.
+                  </p>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <input
+                      type="file"
+                      required
+                      accept=".pdf,.jpg,.jpeg,.png"
+                      aria-label="Upload representative masked Aadhaar"
+                      onChange={(e) => setNgoIdentityFile(e.target.files?.[0] || null)}
+                      className="w-full rounded-lg border border-border-subtle bg-canvas px-3 py-1.5 text-xs"
+                    />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={ngoMaskedLast4}
+                      onChange={(e) =>
+                        setNgoMaskedLast4(e.target.value.replace(/\D/g, '').slice(0, 4))
+                      }
+                      placeholder="Optional last 4 digits only (e.g. 9012)"
+                      className="w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-xs font-mono"
+                    />
+                  </div>
+                  <label className="flex items-start gap-2 text-xs text-ink-primary cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={ngoMaskedConfirmed}
+                      onChange={(e) => setNgoMaskedConfirmed(e.target.checked)}
+                      className="mt-0.5 h-3.5 w-3.5 accent-sage"
+                    />
+                    <span>
+                      I confirm this representative Aadhaar copy is masked (first 8 digits completely hidden/redacted).
+                    </span>
+                  </label>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <p className="text-[11px] text-ink-secondary">
+                    If the representative cannot provide Aadhaar, upload an alternative official ID (Passport, Voter ID, Driving License) for manual administrator review.
+                  </p>
+                  <input
+                    type="file"
+                    required
+                    accept=".pdf,.jpg,.jpeg,.png"
+                    aria-label="Upload representative alternative identity document"
+                    onChange={(e) => setNgoIdentityFile(e.target.files?.[0] || null)}
+                    className="w-full rounded-lg border border-border-subtle bg-canvas px-3 py-1.5 text-xs"
+                  />
+                  <textarea
+                    rows={2}
+                    required
+                    value={ngoAltReason}
+                    onChange={(e) => setNgoAltReason(e.target.value)}
+                    placeholder="Explain why alternative verification is used (min 10 chars, do not enter any Aadhaar number)."
+                    className="w-full rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-xs"
+                  />
+                </div>
+              )}
+
+              <label className="flex items-start gap-2 text-xs text-ink-primary cursor-pointer pt-1 border-t border-border-subtle">
+                <input
+                  type="checkbox"
+                  checked={ngoIdentityConsent}
+                  onChange={(e) => setNgoIdentityConsent(e.target.checked)}
+                  className="mt-0.5 h-3.5 w-3.5 accent-sage"
+                />
+                <span>
+                  I explicitly consent to authorized Volunteerly administrators reviewing this restricted identity document solely for platform verification.
+                </span>
+              </label>
+            </div>
+
+            <div className="rounded-lg border border-border-subtle bg-surface p-3.5 space-y-2.5">
+              <div className="text-xs font-semibold text-ink-primary">
+                Requirement 3 · Separate Signing-Authority Proof
+              </div>
+              <p className="text-[11px] text-ink-secondary">
+                Upload a board resolution, trustee resolution, or official authorization letter establishing that the named representative is authorized to act and sign certificates for the NGO.
+              </p>
+              <input
+                type="file"
+                required
+                accept=".pdf,.jpg,.jpeg,.png"
+                aria-label="Upload signing authority proof"
+                onChange={(e) => setNgoSigningAuthorityFile(e.target.files?.[0] || null)}
+                className="w-full rounded-lg border border-border-subtle bg-canvas px-3 py-1.5 text-xs"
+              />
+              {ngoSigningAuthorityFile ? (
+                <p className="text-[11px] text-[#166534]">
+                  Selected: {ngoSigningAuthorityFile.name} ({(ngoSigningAuthorityFile.size / 1024).toFixed(1)} KB)
+                </p>
+              ) : (
+                <p className="text-[11px] text-[#92400E]">
+                  Required: Upload PDF, JPG, or PNG (max 5 MB). Certificate issuance stays disabled until an administrator approves this proof.
+                </p>
+              )}
+            </div>
           </div>
+
           <div className="md:col-span-2">
             <button
               type="submit"
@@ -1035,6 +1530,7 @@ export function DocumentResubmitView({
 }) {
   const [email, setEmail] = useState(initialEmail);
   const [token, setToken] = useState(initialToken);
+  const [docType, setDocType] = useState('additional_proof');
   const [files, setFiles] = useState<FileList | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1052,6 +1548,7 @@ export function DocumentResubmitView({
     const fd = new FormData();
     fd.append('email', email);
     fd.append('token', token);
+    fd.append('docType', docType);
     Array.from(files).forEach((f) => fd.append('documents', f));
 
     setSubmitting(true);
@@ -1114,7 +1611,26 @@ export function DocumentResubmitView({
         </div>
         <div className="space-y-1.5">
           <label className="block text-xs font-medium text-ink-primary">
-            Additional Supporting Documents (PDF, JPG, PNG · max 5MB)
+            Document Category (Match Requested Replacement)
+          </label>
+          <select
+            value={docType}
+            onChange={(e) => setDocType(e.target.value)}
+            className="w-full rounded-lg border border-border-subtle bg-canvas px-3.5 py-2 text-sm"
+          >
+            <option value="additional_proof">Additional Supporting Proof</option>
+            <option value="college_id_card">Student · Official College ID Card</option>
+            <option value="bonafide_certificate">Student · Bonafide Certificate</option>
+            <option value="letter_of_conduct">Student · Letter of Conduct (LOC)</option>
+            <option value="masked_aadhaar">Masked Aadhaar (First 8 Digits Redacted)</option>
+            <option value="alternative_identity_proof">Alternative Identity Proof</option>
+            <option value="registration_certificate">NGO · Registration Certificate / CoI</option>
+            <option value="signing_authority_proof">NGO · Signing-Authority Proof</option>
+          </select>
+        </div>
+        <div className="space-y-1.5">
+          <label className="block text-xs font-medium text-ink-primary">
+            Upload Replacement / Supporting Documents (PDF, JPG, PNG · max 5MB)
           </label>
           <input
             type="file"

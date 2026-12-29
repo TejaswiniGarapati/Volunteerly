@@ -4,6 +4,7 @@ import {useAutoRefresh} from '../hooks/useAutoRefresh';
 import {
   fetchAdminAutomationStatusApi,
   resolveAdminEventAnomalyApi,
+  retryAdminAutomationJobApi,
   runAdminAutomationTickApi,
   type AdminAutomationStatusDto,
 } from '../services/api';
@@ -16,7 +17,9 @@ export function AdminAutomationPanel({token}: AdminAutomationPanelProps) {
   const [data, setData] = useState<AdminAutomationStatusDto | null>(null);
   const [loading, setLoading] = useState(false);
   const [running, setRunning] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [resolvingKey, setResolvingKey] = useState<string | null>(null);
+  const [anomalyNotes, setAnomalyNotes] = useState<Record<string, string>>({});
   const [message, setMessage] = useState<{type: 'success' | 'error'; text: string} | null>(null);
 
   const load = useCallback(async () => {
@@ -62,22 +65,66 @@ export function AdminAutomationPanel({token}: AdminAutomationPanelProps) {
     }
   };
 
-  const handleResolveAnomaly = async (eventId: string, code: string, entityId: string) => {
+  const handleRetryJob = async (jobKey: string) => {
+    setRetrying(true);
+    setMessage(null);
+    try {
+      const res = await retryAdminAutomationJobApi(token, jobKey);
+      setMessage({type: 'success', text: res.message});
+      await load();
+    } catch (err) {
+      setMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to retry automation job.',
+      });
+    } finally {
+      setRetrying(false);
+    }
+  };
+
+  const handleResolveAnomaly = async (
+    eventId: string,
+    code: string,
+    entityId: string,
+    action: 'resolve' | 'escalate' | 'reject'
+  ) => {
     const key = `${eventId}:${code}:${entityId}`;
+    const note = (anomalyNotes[key] || '').trim();
+    if ((action === 'escalate' || action === 'reject') && note.length < 5) {
+      setMessage({
+        type: 'error',
+        text: 'Enter a clear reason (at least 5 characters) before escalating or rejecting an exception.',
+      });
+      return;
+    }
     setResolvingKey(key);
     setMessage(null);
     try {
       await resolveAdminEventAnomalyApi(token, eventId, {
         code,
         entityId,
-        note: 'Reviewed and resolved by administrator.',
+        action,
+        note: note || `Reviewed (${action}) by administrator.`,
       });
-      setMessage({type: 'success', text: `Marked '${code}' as resolved.`});
+      setAnomalyNotes((prev) => {
+        const next = {...prev};
+        delete next[key];
+        return next;
+      });
+      setMessage({
+        type: 'success',
+        text:
+          action === 'escalate'
+            ? `Escalated '${code}' as critical.`
+            : action === 'reject'
+              ? `Rejected anomaly '${code}' with audit note.`
+              : `Marked '${code}' as resolved.`,
+      });
       await load();
     } catch (err) {
       setMessage({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to resolve anomaly.',
+        text: err instanceof Error ? err.message : 'Failed to update anomaly.',
       });
     } finally {
       setResolvingKey(null);
@@ -104,6 +151,15 @@ export function AdminAutomationPanel({token}: AdminAutomationPanelProps) {
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             Refresh
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleRetryJob('lifecycle_sweep')}
+            disabled={retrying}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-canvas border border-border-subtle rounded-lg hover:bg-surface-muted disabled:opacity-60 cursor-pointer"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${retrying ? 'animate-spin' : ''}`} />
+            {retrying ? 'Retrying…' : 'Retry Failed Jobs'}
           </button>
           <button
             type="button"
@@ -182,36 +238,74 @@ export function AdminAutomationPanel({token}: AdminAutomationPanelProps) {
                 {data.anomalies.slice(0, 12).map((item) => {
                   const key = `${item.eventId}:${item.code}:${item.entityId}`;
                   return (
-                    <div
-                      key={key}
-                      className="p-3 bg-canvas flex flex-wrap items-start justify-between gap-3"
-                    >
-                      <div className="space-y-0.5 min-w-0 flex-1">
-                        <div className="flex items-center gap-2 text-xs font-medium text-ink-primary">
-                          <AlertTriangle
-                            className={`h-3.5 w-3.5 shrink-0 ${
-                              item.severity === 'critical'
-                                ? 'text-[#B91C1C]'
-                                : 'text-[#B45309]'
-                            }`}
-                          />
-                          <span>{item.eventTitle}</span>
-                          <span className="text-[11px] text-ink-secondary">
-                            ({item.code})
-                          </span>
+                    <div key={key} className="p-3 bg-canvas space-y-2">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="space-y-0.5 min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-ink-primary">
+                            <AlertTriangle
+                              className={`h-3.5 w-3.5 shrink-0 ${
+                                item.severity === 'critical'
+                                  ? 'text-[#B91C1C]'
+                                  : 'text-[#B45309]'
+                              }`}
+                            />
+                            <span>{item.eventTitle}</span>
+                            <span className="text-[11px] text-ink-secondary">
+                              ({item.code})
+                            </span>
+                            {item.severity === 'critical' && (
+                              <span className="rounded border border-[#FECACA] bg-[#FEF2F2] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[#991B1B]">
+                                Critical
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-ink-secondary">{item.message}</p>
                         </div>
-                        <p className="text-xs text-ink-secondary">{item.message}</p>
                       </div>
-                      <button
-                        type="button"
-                        disabled={resolvingKey === key}
-                        onClick={() =>
-                          void handleResolveAnomaly(item.eventId, item.code, item.entityId)
-                        }
-                        className="px-2.5 py-1 text-xs font-medium bg-surface border border-border-subtle rounded-md hover:bg-surface-muted disabled:opacity-60 cursor-pointer"
-                      >
-                        {resolvingKey === key ? 'Resolving…' : 'Mark Reviewed'}
-                      </button>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          maxLength={400}
+                          placeholder="Audit note (required, min 5 chars, for Escalate or Reject)..."
+                          value={anomalyNotes[key] || ''}
+                          onChange={(e) =>
+                            setAnomalyNotes((prev) => ({...prev, [key]: e.target.value}))
+                          }
+                          className="flex-1 min-w-0 px-2.5 py-1 text-xs bg-surface border border-border-subtle rounded-md focus:outline-none focus:border-sage"
+                        />
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={resolvingKey === key}
+                            onClick={() =>
+                              void handleResolveAnomaly(item.eventId, item.code, item.entityId, 'resolve')
+                            }
+                            className="px-2.5 py-1 text-xs font-medium bg-surface border border-[#BBF7D0] text-[#166534] rounded-md hover:bg-[#F0FDF4] disabled:opacity-60 cursor-pointer"
+                          >
+                            Resolve
+                          </button>
+                          <button
+                            type="button"
+                            disabled={resolvingKey === key}
+                            onClick={() =>
+                              void handleResolveAnomaly(item.eventId, item.code, item.entityId, 'escalate')
+                            }
+                            className="px-2.5 py-1 text-xs font-medium bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] rounded-md hover:bg-[#FEF3C7] disabled:opacity-60 cursor-pointer"
+                          >
+                            Escalate
+                          </button>
+                          <button
+                            type="button"
+                            disabled={resolvingKey === key}
+                            onClick={() =>
+                              void handleResolveAnomaly(item.eventId, item.code, item.entityId, 'reject')
+                            }
+                            className="px-2.5 py-1 text-xs font-medium bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] rounded-md hover:bg-[#FEE2E2] disabled:opacity-60 cursor-pointer"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   );
                 })}

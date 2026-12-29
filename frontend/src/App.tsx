@@ -112,6 +112,10 @@ function AppShell() {
     tab?: string;
     eventId?: string;
     invitationId?: string;
+    reportId?: string;
+    feedbackId?: string;
+    userId?: string;
+    logId?: string;
     seq: number;
   } | null>(null);
 
@@ -125,6 +129,10 @@ function AppShell() {
           tab: parsed.searchParams.get('tab') || undefined,
           eventId: parsed.searchParams.get('eventId') || undefined,
           invitationId: parsed.searchParams.get('invitationId') || undefined,
+          reportId: parsed.searchParams.get('reportId') || undefined,
+          feedbackId: parsed.searchParams.get('feedbackId') || undefined,
+          userId: parsed.searchParams.get('userId') || undefined,
+          logId: parsed.searchParams.get('logId') || undefined,
           seq: (prev?.seq || 0) + 1,
         }));
       } catch {
@@ -385,6 +393,7 @@ function AppShell() {
               {!mustChangePassword && !initializing && (
                 <NotificationBell
                   token={token}
+                  role={user.role}
                   onSessionExpired={() => void signOut()}
                   onNavigate={handleNotificationNavigate}
                 />
@@ -468,7 +477,7 @@ function AppShell() {
               backLabel="Back to Portal"
             />
           ) : user && user.role === 'admin' ? (
-            <AdminVerificationDashboard />
+            <AdminVerificationDashboard deepLinkTarget={portalDeepLink} />
           ) : user && user.role === 'student' ? (
             <StudentPortal
               onVerifyCertificate={(code) => openVerificationView(code)}

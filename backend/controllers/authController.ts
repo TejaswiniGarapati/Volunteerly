@@ -41,11 +41,25 @@ import {isValidDarpanId} from '../services/verification/ngoDarpanService.ts';
 import {runMultiSourceNgoVerification} from '../services/verification/verificationOrchestrator.ts';
 import {buildVerificationLogDocument} from '../utils/verificationPolicy.ts';
 import {validateVerificationDocumentFiles} from '../utils/fileSignatures.ts';
+import {
+  NGO_IDENTITY_DOC_TYPES,
+  NGO_REGISTRATION_DOC_TYPES,
+  STUDENT_ACADEMIC_DOC_TYPES,
+  STUDENT_IDENTITY_DOC_TYPES,
+  detectUnmaskedAadhaarInUpload,
+  evaluateNgoDocumentChecklist,
+  evaluateStudentDocumentChecklist,
+  validateIdentityMetadataInput,
+  validateNoRawAadhaarInFields,
+} from '../utils/requiredDocuments.ts';
 import {assertPlainString, optionalPlainString} from '../utils/sanitize.ts';
 
 const STUDENT_DOC_TYPES = new Set<StudentDocType>([
   'college_id_card',
   'bonafide_certificate',
+  'letter_of_conduct',
+  'masked_aadhaar',
+  'alternative_identity_proof',
   'additional_proof',
 ]);
 
@@ -55,8 +69,26 @@ const NGO_DOC_TYPES = new Set<NgoDocType>([
   'trust_deed',
   'darpan_certificate',
   'fcra_certificate',
+  'masked_aadhaar',
+  'alternative_identity_proof',
+  'signing_authority_proof',
   'additional_proof',
 ]);
+
+function extractNamedFiles(req: Request): Record<string, Express.Multer.File[]> {
+  if (Array.isArray(req.files)) {
+    return {documents: req.files};
+  }
+  if (req.files && typeof req.files === 'object') {
+    return req.files as Record<string, Express.Multer.File[]>;
+  }
+  return {};
+}
+
+function parseBoolField(value: unknown): boolean {
+  const s = String(value ?? '').trim().toLowerCase();
+  return s === 'true' || s === '1' || s === 'yes' || s === 'on';
+}
 
 const NGO_ORG_TYPES = new Set<NgoOrganizationType>([
   'Section 8 Company',
@@ -215,17 +247,103 @@ export async function registerStudent(req: Request, res: Response): Promise<void
     return;
   }
 
-  const files = (req.files as Express.Multer.File[] | undefined) || [];
-  if (files.length === 0) {
+  const namedFiles = extractNamedFiles(req);
+  const academicFiles = namedFiles.academicProof || [];
+  const identityFiles = namedFiles.identityProof || [];
+  const legacyFiles = namedFiles.documents || [];
+
+  const rawDocType = assertPlainString(
+    req.body?.academicDocType || req.body?.docType || 'college_id_card',
+    'Academic proof document type'
+  ) as StudentDocType;
+
+  if (!STUDENT_ACADEMIC_DOC_TYPES.has(rawDocType)) {
     res.status(400).json({
       success: false,
       error:
-        'Please upload at least one proof document (College ID Card or Bonafide Certificate).',
+        'Student academic proof type must be college_id_card, bonafide_certificate, or letter_of_conduct.',
     });
     return;
   }
 
-  const validatedFiles = validateVerificationDocumentFiles(files);
+  const rawIdentityDocType = assertPlainString(
+    req.body?.identityDocType ||
+      (String(req.body?.identityMethod || '').trim().toLowerCase() === 'alternative_review'
+        ? 'alternative_identity_proof'
+        : 'masked_aadhaar'),
+    'Identity document type'
+  ) as StudentDocType;
+
+  if (!STUDENT_IDENTITY_DOC_TYPES.has(rawIdentityDocType)) {
+    res.status(400).json({
+      success: false,
+      error:
+        'Student identity document type must be masked_aadhaar or alternative_identity_proof.',
+    });
+    return;
+  }
+
+  // Assemble tagged upload list from named fields (with optional legacy fallback check)
+  const taggedFiles: Array<{file: Express.Multer.File; docType: StudentDocType}> = [];
+  for (const f of academicFiles) {
+    taggedFiles.push({file: f, docType: rawDocType});
+  }
+  for (const f of identityFiles) {
+    taggedFiles.push({file: f, docType: rawIdentityDocType});
+  }
+  if (taggedFiles.length === 0 && legacyFiles.length > 0) {
+    // Reject single uncategorized legacy upload because mandatory checklist requires BOTH academic + identity proofs
+    for (const f of legacyFiles) {
+      taggedFiles.push({file: f, docType: rawDocType});
+    }
+  }
+
+  const checklistPrecheck = evaluateStudentDocumentChecklist(
+    taggedFiles.map((t) => ({docType: t.docType, originalName: t.file.originalname}))
+  );
+  if (!checklistPrecheck.complete) {
+    res.status(400).json({
+      success: false,
+      code: 'MISSING_REQUIRED_DOCUMENTS',
+      missingDocuments: checklistPrecheck.missing,
+      error: `Student registration requires all mandatory documents. Missing: ${checklistPrecheck.missing.join('; ')}.`,
+    });
+    return;
+  }
+
+  const allFiles = taggedFiles.map((t) => t.file);
+  const validatedFiles = validateVerificationDocumentFiles(allFiles);
+
+  // Reject unmasked Aadhaar numbers in uploaded filenames or PDF text streams
+  for (const entry of taggedFiles) {
+    const aadhaarScan = detectUnmaskedAadhaarInUpload(entry.file);
+    if (aadhaarScan.rejected) {
+      res.status(400).json({
+        success: false,
+        code: 'UNMASKED_AADHAAR_REJECTED',
+        error: aadhaarScan.reason,
+      });
+      return;
+    }
+  }
+
+  const identityMetaCheck = validateIdentityMetadataInput({
+    role: 'student',
+    identityDocType: rawIdentityDocType as 'masked_aadhaar' | 'alternative_identity_proof',
+    consentGiven: parseBoolField(req.body?.identityConsent),
+    maskedAadhaarConfirmed: parseBoolField(req.body?.maskedAadhaarConfirmed),
+    maskedLast4Raw: optionalPlainString(req.body?.maskedLast4),
+    alternativeReasonRaw: optionalPlainString(req.body?.alternativeIdentityReason),
+    providerReferenceRaw: optionalPlainString(req.body?.identityProviderReference),
+  });
+  if (!identityMetaCheck.ok) {
+    res.status(400).json({
+      success: false,
+      code: identityMetaCheck.code,
+      error: identityMetaCheck.error,
+    });
+    return;
+  }
 
   const fullName = assertPlainString(req.body?.fullName, 'Full name');
   const email = assertPlainString(req.body?.email, 'Email').toLowerCase();
@@ -237,18 +355,6 @@ export async function registerStudent(req: Request, res: Response): Promise<void
     req.body?.studentRollNumber,
     'Official college roll number'
   );
-  const rawDocType = assertPlainString(
-    req.body?.docType || 'college_id_card',
-    'Document type'
-  ) as StudentDocType;
-
-  if (!STUDENT_DOC_TYPES.has(rawDocType) || rawDocType === 'additional_proof') {
-    res.status(400).json({
-      success: false,
-      error: 'Student proof docType must be college_id_card or bonafide_certificate.',
-    });
-    return;
-  }
 
   const skillsRaw = optionalPlainString(req.body?.skills);
   const skills = skillsRaw
@@ -260,6 +366,17 @@ export async function registerStudent(req: Request, res: Response): Promise<void
     : [];
 
   const bio = optionalPlainString(req.body?.bio);
+
+  const rawFieldCheck = validateNoRawAadhaarInFields([
+    {label: 'full name', value: fullName},
+    {label: 'college roll number', value: studentRollNumber},
+    {label: 'skills', value: skillsRaw},
+    {label: 'bio', value: bio},
+  ]);
+  if (!rawFieldCheck.ok) {
+    res.status(400).json({success: false, code: 'RAW_AADHAAR_FORBIDDEN', error: rawFieldCheck.error});
+    return;
+  }
 
   const existingEmail = await User.exists({email});
   if (existingEmail) {
@@ -287,6 +404,7 @@ export async function registerStudent(req: Request, res: Response): Promise<void
   }
 
   const uploadedAssets: Array<{
+    docType: StudentDocType;
     publicId: string;
     resourceType: string;
     format: string;
@@ -296,14 +414,15 @@ export async function registerStudent(req: Request, res: Response): Promise<void
   }> = [];
 
   try {
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
+    for (let i = 0; i < taggedFiles.length; i++) {
+      const {file, docType} = taggedFiles[i];
       const uploaded = await uploadPrivateBufferToCloudinary(
         file.buffer,
         'volunteerly/private-docs/students',
         file.originalname
       );
       uploadedAssets.push({
+        docType,
         publicId: uploaded.publicId,
         resourceType: uploaded.resourceType,
         format: uploaded.format,
@@ -313,13 +432,24 @@ export async function registerStudent(req: Request, res: Response): Promise<void
       });
     }
 
+    const now = new Date();
     const user = await User.create({
       email,
       role: 'student',
       status: 'pending',
+      verificationState: 'pending',
       mustChangePassword: true,
       tempPasswordUsed: false,
       isBootstrapAdmin: false,
+      identityVerification: {
+        method: identityMetaCheck.method,
+        status: 'pending',
+        consentGiven: true,
+        consentAt: now,
+        maskedLast4: identityMetaCheck.maskedLast4,
+        providerReference: identityMetaCheck.providerReference,
+        notes: identityMetaCheck.notes,
+      },
     });
 
     try {
@@ -335,8 +465,9 @@ export async function registerStudent(req: Request, res: Response): Promise<void
         rollNumberNormalized,
         skills,
         bio,
+        collegeVerificationStatus: 'pending',
         documents: uploadedAssets.map((asset) => ({
-          docType: rawDocType,
+          docType: asset.docType,
           cloudinaryPublicId: asset.publicId,
           resourceType: asset.resourceType,
           format: asset.format,
@@ -344,6 +475,8 @@ export async function registerStudent(req: Request, res: Response): Promise<void
           accessMode: 'authenticated' as const,
           originalName: asset.originalName,
           mimeType: asset.mimeType,
+          verificationStatus: 'pending' as const,
+          reviewNote: '',
         })),
         totalCredits: 0,
       });
@@ -357,7 +490,8 @@ export async function registerStudent(req: Request, res: Response): Promise<void
           email: user.email,
           institution,
           studentRollNumber,
-          docType: rawDocType,
+          academicDocType: rawDocType,
+          identityMethod: identityMetaCheck.method,
           docsCount: uploadedAssets.length,
         },
         ipAddress: req.ip || '',
@@ -366,7 +500,7 @@ export async function registerStudent(req: Request, res: Response): Promise<void
       res.status(201).json({
         success: true,
         message:
-          'Student registration submitted. Your account is pending administrator verification.',
+          'Student registration submitted with all mandatory documents. Your account is pending administrator verification.',
         application: {
           userId: String(user._id),
           profileId: String(profile._id),
@@ -374,6 +508,7 @@ export async function registerStudent(req: Request, res: Response): Promise<void
           status: user.status,
           studentRollNumber: profile.studentRollNumber,
           documentsStored: profile.documents.length,
+          identityMethod: identityMetaCheck.method,
         },
       });
     } catch (profileErr) {
@@ -406,16 +541,104 @@ export async function registerNgo(req: Request, res: Response): Promise<void> {
     return;
   }
 
-  const files = (req.files as Express.Multer.File[] | undefined) || [];
-  if (files.length === 0) {
+  const namedFiles = extractNamedFiles(req);
+  const registrationFiles = namedFiles.registrationProof || [];
+  const identityFiles = namedFiles.identityProof || [];
+  const signingFiles = namedFiles.signingAuthorityProof || [];
+  const legacyFiles = namedFiles.documents || [];
+
+  const rawDocType = assertPlainString(
+    req.body?.registrationDocType || req.body?.docType || 'registration_certificate',
+    'Document type'
+  ) as NgoDocType;
+
+  if (!NGO_REGISTRATION_DOC_TYPES.has(rawDocType)) {
     res.status(400).json({
       success: false,
-      error: 'Please upload at least one supporting legal registration document.',
+      error:
+        'NGO registration document type must be registration_certificate, tax_exemption_doc, trust_deed, darpan_certificate, or fcra_certificate.',
     });
     return;
   }
 
+  const rawIdentityDocType = assertPlainString(
+    req.body?.identityDocType ||
+      (String(req.body?.identityMethod || '').trim().toLowerCase() === 'alternative_review'
+        ? 'alternative_identity_proof'
+        : 'masked_aadhaar'),
+    'Representative identity document type'
+  ) as NgoDocType;
+
+  if (!NGO_IDENTITY_DOC_TYPES.has(rawIdentityDocType)) {
+    res.status(400).json({
+      success: false,
+      error:
+        'Representative identity document type must be masked_aadhaar or alternative_identity_proof.',
+    });
+    return;
+  }
+
+  const taggedNgoFiles: Array<{file: Express.Multer.File; docType: NgoDocType}> = [];
+  for (const f of registrationFiles) {
+    taggedNgoFiles.push({file: f, docType: rawDocType});
+  }
+  for (const f of identityFiles) {
+    taggedNgoFiles.push({file: f, docType: rawIdentityDocType});
+  }
+  for (const f of signingFiles) {
+    taggedNgoFiles.push({file: f, docType: 'signing_authority_proof'});
+  }
+  if (taggedNgoFiles.length === 0 && legacyFiles.length > 0) {
+    for (const f of legacyFiles) {
+      taggedNgoFiles.push({file: f, docType: rawDocType});
+    }
+  }
+
+  const ngoChecklistPrecheck = evaluateNgoDocumentChecklist(
+    taggedNgoFiles.map((t) => ({docType: t.docType, originalName: t.file.originalname}))
+  );
+  if (!ngoChecklistPrecheck.complete) {
+    res.status(400).json({
+      success: false,
+      code: 'MISSING_REQUIRED_DOCUMENTS',
+      missingDocuments: ngoChecklistPrecheck.missing,
+      error: `NGO registration requires all mandatory documents. Missing: ${ngoChecklistPrecheck.missing.join('; ')}.`,
+    });
+    return;
+  }
+
+  const files = taggedNgoFiles.map((t) => t.file);
   const validatedFiles = validateVerificationDocumentFiles(files);
+
+  for (const entry of taggedNgoFiles) {
+    const aadhaarScan = detectUnmaskedAadhaarInUpload(entry.file);
+    if (aadhaarScan.rejected) {
+      res.status(400).json({
+        success: false,
+        code: 'UNMASKED_AADHAAR_REJECTED',
+        error: aadhaarScan.reason,
+      });
+      return;
+    }
+  }
+
+  const ngoIdentityCheck = validateIdentityMetadataInput({
+    role: 'ngo',
+    identityDocType: rawIdentityDocType as 'masked_aadhaar' | 'alternative_identity_proof',
+    consentGiven: parseBoolField(req.body?.identityConsent),
+    maskedAadhaarConfirmed: parseBoolField(req.body?.maskedAadhaarConfirmed),
+    maskedLast4Raw: optionalPlainString(req.body?.maskedLast4),
+    alternativeReasonRaw: optionalPlainString(req.body?.alternativeIdentityReason),
+    providerReferenceRaw: optionalPlainString(req.body?.identityProviderReference),
+  });
+  if (!ngoIdentityCheck.ok) {
+    res.status(400).json({
+      success: false,
+      code: ngoIdentityCheck.code,
+      error: ngoIdentityCheck.error,
+    });
+    return;
+  }
 
   const organizationName = assertPlainString(
     req.body?.organizationName,
@@ -472,17 +695,14 @@ export async function registerNgo(req: Request, res: Response): Promise<void> {
     rawSignatoryDesignation || 'Authorized Signatory'
   ).slice(0, 120);
 
-  const rawDocType = assertPlainString(
-    req.body?.docType || 'registration_certificate',
-    'Document type'
-  ) as NgoDocType;
-
-  if (!NGO_DOC_TYPES.has(rawDocType) || rawDocType === 'additional_proof') {
-    res.status(400).json({
-      success: false,
-      error:
-        'NGO document type must be registration_certificate, tax_exemption_doc, trust_deed, darpan_certificate, or fcra_certificate.',
-    });
+  const ngoRawFieldCheck = validateNoRawAadhaarInFields([
+    {label: 'organization name', value: organizationName},
+    {label: 'contact person name', value: contactPersonName},
+    {label: 'authorized signatory name', value: authorizedSignatoryName},
+    {label: 'mission statement', value: missionStatement},
+  ]);
+  if (!ngoRawFieldCheck.ok) {
+    res.status(400).json({success: false, code: 'RAW_AADHAAR_FORBIDDEN', error: ngoRawFieldCheck.error});
     return;
   }
 
@@ -635,6 +855,7 @@ export async function registerNgo(req: Request, res: Response): Promise<void> {
   }
 
   const uploadedAssets: Array<{
+    docType: NgoDocType;
     publicId: string;
     resourceType: string;
     format: string;
@@ -644,14 +865,15 @@ export async function registerNgo(req: Request, res: Response): Promise<void> {
   }> = [];
 
   try {
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
+    for (let i = 0; i < taggedNgoFiles.length; i++) {
+      const {file, docType} = taggedNgoFiles[i];
       const uploaded = await uploadPrivateBufferToCloudinary(
         file.buffer,
         'volunteerly/private-docs/ngos',
         file.originalname
       );
       uploadedAssets.push({
+        docType,
         publicId: uploaded.publicId,
         resourceType: uploaded.resourceType,
         format: uploaded.format,
@@ -661,13 +883,24 @@ export async function registerNgo(req: Request, res: Response): Promise<void> {
       });
     }
 
+    const now = new Date();
     const user = await User.create({
       email,
       role: 'ngo',
       status: 'pending',
+      verificationState: 'pending',
       mustChangePassword: true,
       tempPasswordUsed: false,
       isBootstrapAdmin: false,
+      identityVerification: {
+        method: ngoIdentityCheck.method,
+        status: 'pending',
+        consentGiven: true,
+        consentAt: now,
+        maskedLast4: ngoIdentityCheck.maskedLast4,
+        providerReference: ngoIdentityCheck.providerReference,
+        notes: ngoIdentityCheck.notes,
+      },
     });
 
     try {
@@ -691,9 +924,13 @@ export async function registerNgo(req: Request, res: Response): Promise<void> {
         missionStatement,
         authorizedSignatoryName,
         authorizedSignatoryDesignation,
-        certificateIssuanceAuthorized: true,
+        certificateIssuanceAuthorized: false,
+        registrationVerificationStatus: 'pending',
+        identityDetailsVerificationStatus: 'pending',
+        representativeVerificationStatus: 'pending',
+        signingAuthorityVerificationStatus: 'pending',
         documents: uploadedAssets.map((asset) => ({
-          docType: rawDocType,
+          docType: asset.docType,
           cloudinaryPublicId: asset.publicId,
           resourceType: asset.resourceType,
           format: asset.format,
@@ -701,6 +938,8 @@ export async function registerNgo(req: Request, res: Response): Promise<void> {
           accessMode: 'authenticated' as const,
           originalName: asset.originalName,
           mimeType: asset.mimeType,
+          verificationStatus: 'pending' as const,
+          reviewNote: '',
         })),
       });
 
@@ -835,9 +1074,21 @@ export async function resubmitDocuments(req: Request, res: Response): Promise<vo
   }
 
   const validatedFiles = validateVerificationDocumentFiles(files);
+  for (const file of files) {
+    const aadhaarScan = detectUnmaskedAadhaarInUpload(file);
+    if (aadhaarScan.rejected) {
+      res.status(400).json({
+        success: false,
+        code: 'UNMASKED_AADHAAR_REJECTED',
+        error: aadhaarScan.reason,
+      });
+      return;
+    }
+  }
 
   const email = assertPlainString(req.body?.email, 'Email').toLowerCase();
   const token = assertPlainString(req.body?.token, 'Resubmission token');
+  const requestedDocType = optionalPlainString(req.body?.docType);
   const incomingHash = hashOpaqueToken(token);
   const dummyHash = '0'.repeat(64);
 
@@ -864,6 +1115,15 @@ export async function resubmitDocuments(req: Request, res: Response): Promise<vo
     user.role === 'ngo'
       ? 'volunteerly/private-docs/ngos'
       : 'volunteerly/private-docs/students';
+
+  const resolvedResubmitDocType =
+    user.role === 'student'
+      ? STUDENT_DOC_TYPES.has(requestedDocType as StudentDocType)
+        ? (requestedDocType as StudentDocType)
+        : 'additional_proof'
+      : NGO_DOC_TYPES.has(requestedDocType as NgoDocType)
+        ? (requestedDocType as NgoDocType)
+        : 'additional_proof';
 
   const uploadedAssets: Array<{
     publicId: string;
@@ -899,7 +1159,7 @@ export async function resubmitDocuments(req: Request, res: Response): Promise<vo
       }
       for (const asset of uploadedAssets) {
         profile.documents.push({
-          docType: 'additional_proof',
+          docType: resolvedResubmitDocType as StudentDocType,
           cloudinaryPublicId: asset.publicId,
           resourceType: asset.resourceType,
           format: asset.format,
@@ -907,6 +1167,8 @@ export async function resubmitDocuments(req: Request, res: Response): Promise<vo
           accessMode: 'authenticated',
           originalName: asset.originalName,
           mimeType: asset.mimeType,
+          verificationStatus: 'pending',
+          reviewNote: '',
           uploadedAt: new Date(),
         } as never);
       }
@@ -918,7 +1180,7 @@ export async function resubmitDocuments(req: Request, res: Response): Promise<vo
       }
       for (const asset of uploadedAssets) {
         profile.documents.push({
-          docType: 'additional_proof',
+          docType: resolvedResubmitDocType as NgoDocType,
           cloudinaryPublicId: asset.publicId,
           resourceType: asset.resourceType,
           format: asset.format,
@@ -926,6 +1188,8 @@ export async function resubmitDocuments(req: Request, res: Response): Promise<vo
           accessMode: 'authenticated',
           originalName: asset.originalName,
           mimeType: asset.mimeType,
+          verificationStatus: 'pending',
+          reviewNote: '',
           uploadedAt: new Date(),
         } as never);
       }

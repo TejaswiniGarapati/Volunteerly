@@ -60,7 +60,28 @@ export interface DocumentMetadata {
   mimeType: string;
   bytes: number;
   accessMode: 'authenticated';
+  verificationStatus?: 'pending' | 'approved' | 'rejected' | 'replacement_requested';
+  reviewNote?: string;
+  reviewedAt?: string | null;
   uploadedAt: string;
+}
+
+export interface DocumentChecklistSlotDto {
+  key: string;
+  label: string;
+  required: boolean;
+  acceptedDocTypes: string[];
+  uploaded: boolean;
+  approved: boolean;
+  status: 'missing' | 'pending' | 'approved' | 'rejected' | 'replacement_requested';
+  documentIds: string[];
+}
+
+export interface DocumentChecklistDto {
+  complete: boolean;
+  allApproved: boolean;
+  missing: string[];
+  slots: DocumentChecklistSlotDto[];
 }
 
 export interface StudentProfileDto {
@@ -111,7 +132,10 @@ export interface NgoProfileDto {
   logoImage?: ProfileImageAssetDto | null;
   headProfileImage?: ProfileImageAssetDto | null;
   registrationVerificationStatus?: string;
+  identityDetailsVerificationStatus?: string;
+  representativeVerificationStatus?: string;
   signingAuthorityVerificationStatus?: string;
+  signingAuthorityProofNote?: string;
   documents: DocumentMetadata[];
 }
 
@@ -221,14 +245,50 @@ export interface ApprovalEligibilityDto {
   hasConflict: boolean;
 }
 
+export interface VerificationBadgeItemDto {
+  code: string;
+  label: string;
+  description: string;
+  earned: boolean;
+  verifiedAt?: string | null;
+  impliesGovernmentEndorsement: false;
+  scope: 'platform_review';
+}
+
+export interface VerificationHistoryEntryDto {
+  fromState: string;
+  toState: string;
+  reason: string;
+  actorRole: 'admin' | 'ngo' | 'student' | 'system';
+  changedAt: string;
+}
+
+export interface StudentIdentitySummaryDto {
+  method: string;
+  status: string;
+  consentGiven: boolean;
+  maskedLast4?: string;
+  providerReference?: string;
+  verifiedAt?: string | null;
+  notes?: string;
+}
+
 export interface VerificationQueueItem {
   user: AuthUser & {
+    verificationState?: string;
+    allowedNextStates?: string[];
+    verificationExpiresAt?: string | null;
+    verificationReviewedAt?: string | null;
+    verificationHistory?: VerificationHistoryEntryDto[];
+    identityVerification?: StudentIdentitySummaryDto | null;
     tempPasswordUsed: boolean;
     tempPasswordExpiresAt: string | null;
     rejectionReason: string | null;
     additionalDocsRequestedNote: string | null;
   };
   profile: StudentProfileDto | NgoProfileDto | null;
+  documentChecklist?: DocumentChecklistDto | null;
+  verificationBadges?: VerificationBadgeItemDto[];
   verificationLogs: VerificationLogDto[];
   approvalEligibility?: ApprovalEligibilityDto | null;
 }
@@ -400,6 +460,36 @@ export async function resubmitDocuments(formData: FormData): Promise<{
   return parseApiResponse(res);
 }
 
+export async function reviewAdminDocumentApi(
+  token: string | null,
+  userId: string,
+  docId: string,
+  body: {
+    decision: 'approved' | 'rejected' | 'replacement_requested';
+    note?: string;
+  }
+): Promise<{
+  success: boolean;
+  message: string;
+  document: DocumentMetadata;
+  documentChecklist: DocumentChecklistDto;
+  badges: VerificationBadgeItemDto[];
+}> {
+  const res = await apiFetch(
+    `/api/admin/verifications/${encodeURIComponent(userId)}/documents/${encodeURIComponent(docId)}/review`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders(token),
+      },
+      credentials: 'include',
+      body: JSON.stringify(body),
+    }
+  );
+  return parseApiResponse(res);
+}
+
 export async function login(params: {
   identifier: string;
   password: string;
@@ -470,7 +560,7 @@ export async function fetchAdminVerifications(
   token: string | null,
   role: string,
   status: string,
-  options?: {page?: number; limit?: number}
+  options?: {page?: number; limit?: number; q?: string; verificationState?: string}
 ): Promise<{
   success: boolean;
   count: number;
@@ -480,6 +570,10 @@ export async function fetchAdminVerifications(
   const params = new URLSearchParams({role, status});
   if (options?.page) params.set('page', String(options.page));
   if (options?.limit) params.set('limit', String(options.limit));
+  if (options?.q) params.set('q', options.q);
+  if (options?.verificationState && options.verificationState !== 'all') {
+    params.set('verificationState', options.verificationState);
+  }
   const res = await apiFetch(`/api/admin/verifications?${params.toString()}`, {
     method: 'GET',
     credentials: 'include',
@@ -2209,6 +2303,13 @@ export async function verifyPublicCertificateApi(
 
 export type NotificationType =
   | 'verification'
+  | 'compliance'
+  | 'impact_report'
+  | 'feedback'
+  | 'safety'
+  | 'shortage'
+  | 'urgent'
+  | 'nearby'
   | 'event'
   | 'task'
   | 'attendance'
@@ -3416,18 +3517,37 @@ export interface NgoEventFeedbackResponse {
   }>;
 }
 
+export type FeedbackModerationStatusDto =
+  | 'pending_moderation'
+  | 'published'
+  | 'flagged'
+  | 'hidden'
+  | 'rejected';
+
+export interface FeedbackModerationHistoryDto {
+  fromStatus: string;
+  toStatus: string;
+  note: string;
+  actorPlatformId?: string | null;
+  at: string;
+}
+
 export interface AdminFeedbackItemDto {
   id: string;
   eventId: string;
   eventTitle: string;
+  ngoName?: string;
+  ngoPlatformId?: string | null;
   organizationRating: number;
   managementRating: number;
   communicationRating: number;
   safetyRating: number;
   overallRating: number;
   comment: string;
-  moderationStatus: 'published' | 'flagged' | 'hidden';
+  moderationStatus: FeedbackModerationStatusDto;
   moderationNote: string;
+  moderatedAt?: string | null;
+  moderationHistory?: FeedbackModerationHistoryDto[];
   createdAt: string;
 }
 
@@ -3435,6 +3555,28 @@ export interface MeasurableOutcomeDto {
   metric: string;
   value: string;
   unit: string;
+}
+
+export type ImpactVerificationStatusDto =
+  | 'reported'
+  | 'changes_requested'
+  | 'verified'
+  | 'rejected';
+
+export interface ImpactRevisionHistoryDto {
+  version: number;
+  beneficiariesReached: number;
+  activitiesSummary: string;
+  evidenceNotes?: string;
+  savedAt: string;
+}
+
+export interface ImpactReviewHistoryDto {
+  fromStatus: string;
+  toStatus: string;
+  note: string;
+  actorPlatformId?: string | null;
+  at: string;
 }
 
 export interface ImpactReportDto {
@@ -3445,9 +3587,10 @@ export interface ImpactReportDto {
   measurableOutcomes: MeasurableOutcomeDto[];
   evidenceNotes: string;
   evidenceUrls: string[];
-  verificationStatus: 'reported' | 'verified' | 'rejected';
+  verificationStatus: ImpactVerificationStatusDto;
   verificationNote?: string;
   verifiedAt?: string | null;
+  version?: number;
   updatedAt?: string;
 }
 
@@ -3457,6 +3600,7 @@ export interface AdminImpactReportItemDto {
   eventTitle: string;
   category: string;
   ngoName: string;
+  ngoPlatformId?: string | null;
   beneficiariesReached: number;
   activitiesSummary: string;
   measurableOutcomes: MeasurableOutcomeDto[];
@@ -3464,9 +3608,12 @@ export interface AdminImpactReportItemDto {
   evidenceUrls: string[];
   verifiedVolunteers: number;
   verifiedHours: number;
-  verificationStatus: 'reported' | 'verified' | 'rejected';
+  verificationStatus: ImpactVerificationStatusDto;
   verificationNote: string;
   verifiedAt: string | null;
+  version?: number;
+  revisionHistory?: ImpactRevisionHistoryDto[];
+  reviewHistory?: ImpactReviewHistoryDto[];
   updatedAt: string;
 }
 
@@ -3992,8 +4139,19 @@ export async function fetchAdminPlatformAnalyticsApi(
 
 export async function fetchAdminFeedbackApi(
   token: string | null,
-  status?: 'published' | 'flagged' | 'hidden' | ''
-): Promise<{success: boolean; feedback: AdminFeedbackItemDto[]}> {
+  status?: FeedbackModerationStatusDto | ''
+): Promise<{
+  success: boolean;
+  counts?: {
+    all: number;
+    pending_moderation: number;
+    published: number;
+    flagged: number;
+    hidden: number;
+    rejected: number;
+  };
+  feedback: AdminFeedbackItemDto[];
+}> {
   const qs = status ? `?status=${encodeURIComponent(status)}` : '';
   const res = await apiFetch(`/api/admin/feedback${qs}`, {
     method: 'GET',
@@ -4006,7 +4164,7 @@ export async function fetchAdminFeedbackApi(
 export async function moderateAdminFeedbackApi(
   token: string | null,
   feedbackId: string,
-  payload: {moderationStatus: 'published' | 'flagged' | 'hidden'; moderationNote?: string}
+  payload: {moderationStatus: FeedbackModerationStatusDto; moderationNote?: string}
 ): Promise<{success: boolean; message: string}> {
   const res = await apiFetch(
     `/api/admin/feedback/${encodeURIComponent(feedbackId)}/moderate`,
@@ -4022,10 +4180,16 @@ export async function moderateAdminFeedbackApi(
 
 export async function fetchAdminImpactReportsApi(
   token: string | null,
-  status?: 'reported' | 'verified' | 'rejected' | ''
+  status?: ImpactVerificationStatusDto | ''
 ): Promise<{
   success: boolean;
-  counts?: {all: number; reported: number; verified: number; rejected: number};
+  counts?: {
+    all: number;
+    reported: number;
+    changes_requested: number;
+    verified: number;
+    rejected: number;
+  };
   reports: AdminImpactReportItemDto[];
 }> {
   const qs = status ? `?status=${encodeURIComponent(status)}` : '';
@@ -4041,7 +4205,7 @@ export async function verifyAdminImpactReportApi(
   token: string | null,
   reportId: string,
   payload: {
-    verificationStatus: 'verified' | 'rejected' | 'reported';
+    verificationStatus: ImpactVerificationStatusDto;
     verificationNote?: string;
   }
 ): Promise<{success: boolean; message: string}> {
@@ -4637,8 +4801,13 @@ export async function runAdminAutomationTickApi(
 export async function resolveAdminEventAnomalyApi(
   token: string | null,
   eventId: string,
-  payload: {code: string; entityId?: string; note?: string}
-): Promise<{success: boolean; resolvedCount: number}> {
+  payload: {
+    code: string;
+    entityId?: string;
+    note?: string;
+    action?: 'resolve' | 'escalate' | 'reject';
+  }
+): Promise<{success: boolean; action?: string; resolvedCount: number}> {
   const res = await apiFetch(
     `/api/admin/automation/events/${encodeURIComponent(eventId)}/anomalies/resolve`,
     {
@@ -4646,6 +4815,26 @@ export async function resolveAdminEventAnomalyApi(
       credentials: 'include',
       headers: {'Content-Type': 'application/json', ...authHeaders(token)},
       body: JSON.stringify(payload),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function retryAdminAutomationJobApi(
+  token: string | null,
+  jobKey: string
+): Promise<{
+  success: boolean;
+  message: string;
+  skipped: boolean;
+  summary: Record<string, unknown>;
+}> {
+  const res = await apiFetch(
+    `/api/admin/automation/jobs/${encodeURIComponent(jobKey)}/retry`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
     }
   );
   return parseApiResponse(res);
@@ -4895,20 +5084,76 @@ export async function fetchAdminUnifiedExceptionsApi(token: string | null) {
   return parseApiResponse(res);
 }
 
+export interface VerificationWorkflowUserDto {
+  id: string;
+  uniquePlatformId: string | null;
+  email: string;
+  role: 'student' | 'ngo';
+  displayName: string;
+  secondaryLabel: string;
+  status: AccountStatus;
+  verificationState: string;
+  allowedNextStates: string[];
+  verificationExpiresAt: string | null;
+  verificationBadges: VerificationBadgeItemDto[];
+  history: VerificationHistoryEntryDto[];
+  profileSummary: Record<string, any> | null;
+}
+
+export async function lookupAdminVerificationUsersApi(
+  token: string | null,
+  q: string,
+  role?: 'student' | 'ngo' | 'all'
+): Promise<{success: boolean; users: VerificationWorkflowUserDto[]}> {
+  const params = new URLSearchParams();
+  if (q.trim()) params.set('q', q.trim());
+  if (role && role !== 'all') params.set('role', role);
+  const res = await apiFetch(`/api/admin/verifications/lookup?${params.toString()}`, {
+    headers: authHeaders(token),
+    credentials: 'include',
+  });
+  return parseApiResponse(res);
+}
+
 export async function updateAdminVerificationWorkflowStateApi(
   token: string | null,
   userId: string,
   payload: {
+    expectedRole?: 'student' | 'ngo';
     nextState: string;
-    reason?: string;
+    reason: string;
     expiresInDays?: number;
     verifyIdentity?: boolean;
+    identityDecision?: string;
     verifyCollege?: boolean;
+    collegeDecision?: string;
     verifyRegistration?: boolean;
+    registrationDecision?: string;
+    verifyIdentityDetails?: boolean;
+    identityDetailsDecision?: string;
+    verifyRepresentative?: boolean;
+    representativeDecision?: string;
     verifySigningAuthority?: boolean;
+    signingAuthorityDecision?: string;
     signingAuthorityProofNote?: string;
   }
-) {
+): Promise<{
+  success: boolean;
+  message: string;
+  user: {
+    id: string;
+    uniquePlatformId: string | null;
+    email: string;
+    role: 'student' | 'ngo';
+    status: AccountStatus;
+    verificationState: string;
+    allowedNextStates: string[];
+    verificationExpiresAt: string | null;
+    history: VerificationHistoryEntryDto[];
+  };
+  badges: VerificationBadgeItemDto[];
+  profileSummary: Record<string, any> | null;
+}> {
   const res = await apiFetch(
     `/api/admin/verifications/${encodeURIComponent(userId)}/workflow-state`,
     {
@@ -4921,3 +5166,120 @@ export async function updateAdminVerificationWorkflowStateApi(
   return parseApiResponse(res);
 }
 
+// ============================================================================
+// Existing User Mandatory Compliance APIs
+// ============================================================================
+
+export type ComplianceStatusDto =
+  | 'compliant'
+  | 'action_required'
+  | 'pending_review'
+  | 'restricted';
+
+export interface ComplianceEvaluationDto {
+  required: boolean;
+  status: ComplianceStatusDto;
+  missingRequirements: string[];
+  missingProfileFields: string[];
+  checklist: DocumentChecklistDto;
+  declarationAccepted: boolean;
+  declarationAcceptedAt: string | null;
+  identityConsentGiven: boolean;
+  identityStatus: string;
+  deadlineAt: string | null;
+  gracePeriodDays: number;
+  daysRemaining: number | null;
+  isGracePeriodExpired: boolean;
+  allowedFeatures: string[];
+  restrictedFeatures: string[];
+  reminderCount: number;
+  initialEmailSentAt: string | null;
+  lastReminderSentAt: string | null;
+}
+
+export interface ComplianceHistoryEntryDto {
+  action: string;
+  note: string;
+  actorRole: string;
+  at: string;
+}
+
+export interface MyComplianceResponseDto {
+  success: boolean;
+  uniquePlatformId: string | null;
+  role: UserRole;
+  compliance: ComplianceEvaluationDto;
+  history: ComplianceHistoryEntryDto[];
+}
+
+export interface ComplianceScanSummaryDto {
+  dryRun: boolean;
+  scanned: number;
+  compliant: number;
+  actionRequired: number;
+  pendingReview: number;
+  restricted: number;
+  emailsQueued: number;
+  skippedDuplicateEmails: number;
+  skippedInvalidEmails: number;
+  items: Array<{
+    userId: string;
+    uniquePlatformId: string | null;
+    role: string;
+    email: string;
+    status: ComplianceStatusDto;
+    missingCount: number;
+    missingRequirements: string[];
+    deadlineAt: string | null;
+    emailAction: string;
+  }>;
+}
+
+export async function fetchMyComplianceApi(
+  token: string | null
+): Promise<MyComplianceResponseDto> {
+  const res = await apiFetch('/api/auth/compliance', {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function submitMyComplianceApi(
+  token: string | null,
+  formData: FormData
+): Promise<{
+  success: boolean;
+  message: string;
+  compliance: ComplianceEvaluationDto;
+}> {
+  const res = await apiFetch('/api/auth/compliance/submit', {
+    method: 'POST',
+    credentials: 'include',
+    headers: authHeaders(token),
+    body: formData,
+  });
+  return parseApiResponse(res);
+}
+
+export async function runAdminComplianceScanApi(
+  token: string | null,
+  payload?: {dryRun?: boolean; gracePeriodDays?: number; reminderIntervalDays?: number}
+): Promise<{
+  success: boolean;
+  message: string;
+  summary: ComplianceScanSummaryDto;
+}> {
+  const res = await apiFetch('/api/admin/compliance/scan', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+    body: JSON.stringify({
+      dryRun: payload?.dryRun !== false,
+      gracePeriodDays: payload?.gracePeriodDays,
+      reminderIntervalDays: payload?.reminderIntervalDays,
+    }),
+  });
+  return parseApiResponse(res);
+}

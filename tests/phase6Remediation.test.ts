@@ -1262,8 +1262,12 @@ test('Phase 6 (A1, A2, A3, B4, B5, B6, B8): Certificate reversal consistency, No
     studentSpoofFd.append('email', 'spoof.student@college.edu');
     studentSpoofFd.append('department', 'CSE');
     studentSpoofFd.append('yearOfStudy', '2nd Year');
-    studentSpoofFd.append('docType', 'college_id_card');
-    studentSpoofFd.append('documents', spoofedBlob, 'fake_id.pdf');
+    studentSpoofFd.append('academicDocType', 'college_id_card');
+    studentSpoofFd.append('identityDocType', 'masked_aadhaar');
+    studentSpoofFd.append('identityConsent', 'true');
+    studentSpoofFd.append('maskedAadhaarConfirmed', 'true');
+    studentSpoofFd.append('academicProof', spoofedBlob, 'fake_id.pdf');
+    studentSpoofFd.append('identityProof', spoofedBlob, 'fake_masked.pdf');
 
     const stuSpoofRes = await fetch(`${srv.baseUrl}/api/auth/register/student`, {
       method: 'POST',
@@ -1284,8 +1288,13 @@ test('Phase 6 (A1, A2, A3, B4, B5, B6, B8): Certificate reversal consistency, No
     ngoSpoofFd.append('contactPhone', '9876543210');
     ngoSpoofFd.append('email', 'spoof.ngo@org.in');
     ngoSpoofFd.append('missionStatement', 'Community literacy and health work.');
-    ngoSpoofFd.append('docType', 'registration_certificate');
-    ngoSpoofFd.append('documents', spoofedBlob, 'fake_reg.pdf');
+    ngoSpoofFd.append('registrationDocType', 'registration_certificate');
+    ngoSpoofFd.append('identityDocType', 'masked_aadhaar');
+    ngoSpoofFd.append('identityConsent', 'true');
+    ngoSpoofFd.append('maskedAadhaarConfirmed', 'true');
+    ngoSpoofFd.append('registrationProof', spoofedBlob, 'fake_reg.pdf');
+    ngoSpoofFd.append('identityProof', spoofedBlob, 'fake_rep_masked.pdf');
+    ngoSpoofFd.append('signingAuthorityProof', spoofedBlob, 'fake_signing.pdf');
 
     const ngoSpoofRes = await fetch(`${srv.baseUrl}/api/auth/register/ngo`, {
       method: 'POST',

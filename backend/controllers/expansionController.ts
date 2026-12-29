@@ -12,6 +12,8 @@ import {NgoProfile} from '../models/NgoProfile.ts';
 import {QrCheckIn} from '../models/QrCheckIn.ts';
 import {Registration, type RegistrationStatus} from '../models/Registration.ts';
 import {StudentProfile} from '../models/StudentProfile.ts';
+import {User} from '../models/User.ts';
+import {notifyImportantVolunteeringUpdate} from '../services/notificationService.ts';
 import {
   buildAdminPlatformAnalytics,
   buildNgoAnalytics,
@@ -753,30 +755,67 @@ export async function listAdminFeedback(
   res: Response
 ): Promise<void> {
   const statusFilter = optionalPlainString(req.query.status);
+  const validStatuses: FeedbackModerationStatus[] = [
+    'pending_moderation',
+    'published',
+    'flagged',
+    'hidden',
+    'rejected',
+  ];
   const filter: Record<string, unknown> = {};
-  if (['published', 'flagged', 'hidden'].includes(statusFilter)) {
+  if (validStatuses.includes(statusFilter as FeedbackModerationStatus)) {
     filter.moderationStatus = statusFilter;
   }
-  const rows = await EventFeedback.find(filter)
-    .sort({createdAt: -1})
-    .limit(100)
-    .select(
-      'eventId ngoUserId organizationRating managementRating communicationRating safetyRating overallRating comment moderationStatus moderationNote createdAt'
-    )
-    .lean();
+  const [rows, allStatuses] = await Promise.all([
+    EventFeedback.find(filter)
+      .sort({createdAt: -1})
+      .limit(100)
+      .select(
+        'eventId ngoUserId organizationRating managementRating communicationRating safetyRating overallRating comment moderationStatus moderationNote moderatedAt moderationHistory createdAt'
+      )
+      .lean(),
+    EventFeedback.find({}).select('moderationStatus').lean().catch(() => []),
+  ]);
+  const counts = {
+    all: 0,
+    pending_moderation: 0,
+    published: 0,
+    flagged: 0,
+    hidden: 0,
+    rejected: 0,
+  };
+  for (const r of allStatuses) {
+    counts.all += 1;
+    if (r.moderationStatus in counts) {
+      counts[r.moderationStatus as keyof typeof counts] += 1;
+    }
+  }
   const evIds = Array.from(new Set(rows.map((r) => String(r.eventId))));
-  const events =
+  const ngoIds = Array.from(new Set(rows.map((r) => String(r.ngoUserId))));
+  const [events, ngos, ngoUsers] = await Promise.all([
     evIds.length > 0
-      ? await Event.find({_id: {$in: evIds}}).select('title category').lean()
-      : [];
+      ? Event.find({_id: {$in: evIds}}).select('title category').lean()
+      : [],
+    ngoIds.length > 0
+      ? NgoProfile.find({userId: {$in: ngoIds}}).select('userId organizationName').lean()
+      : [],
+    ngoIds.length > 0
+      ? User.find({_id: {$in: ngoIds}}).select('uniquePlatformId').lean()
+      : [],
+  ]);
   const evMap = new Map(events.map((e) => [String(e._id), e]));
+  const ngoMap = new Map(ngos.map((n) => [String(n.userId), n.organizationName]));
+  const ngoPidMap = new Map(ngoUsers.map((u) => [String(u._id), u.uniquePlatformId || null]));
 
   res.status(200).json({
     success: true,
+    counts,
     feedback: rows.map((r) => ({
       id: String(r._id),
       eventId: String(r.eventId),
       eventTitle: evMap.get(String(r.eventId))?.title || 'Event',
+      ngoName: ngoMap.get(String(r.ngoUserId)) || 'NGO',
+      ngoPlatformId: ngoPidMap.get(String(r.ngoUserId)) || null,
       organizationRating: r.organizationRating,
       managementRating: r.managementRating,
       communicationRating: r.communicationRating,
@@ -785,6 +824,8 @@ export async function listAdminFeedback(
       comment: r.comment,
       moderationStatus: r.moderationStatus,
       moderationNote: r.moderationNote || '',
+      moderatedAt: r.moderatedAt || null,
+      moderationHistory: (r.moderationHistory || []).slice(-10).reverse(),
       createdAt: r.createdAt,
     })),
   });
@@ -801,23 +842,63 @@ export async function moderateAdminFeedback(
     return;
   }
   const status = optionalPlainString(req.body?.moderationStatus) as FeedbackModerationStatus;
-  if (status !== 'published' && status !== 'flagged' && status !== 'hidden') {
+  const validStatuses: FeedbackModerationStatus[] = [
+    'pending_moderation',
+    'published',
+    'flagged',
+    'hidden',
+    'rejected',
+  ];
+  if (!validStatuses.includes(status)) {
     res.status(400).json({
       success: false,
-      error: "moderationStatus must be 'published', 'flagged', or 'hidden'.",
+      error:
+        "moderationStatus must be 'pending_moderation', 'published', 'flagged', 'hidden', or 'rejected'.",
     });
     return;
   }
   const note = optionalPlainString(req.body?.moderationNote).slice(0, 400);
+  if (
+    (status === 'hidden' || status === 'rejected' || status === 'flagged') &&
+    note.length < 5
+  ) {
+    res.status(400).json({
+      success: false,
+      error:
+        'Provide a clear moderation reason (at least 5 characters) when flagging, hiding, or rejecting feedback.',
+    });
+    return;
+  }
   const doc = await EventFeedback.findById(feedbackId);
   if (!doc) {
     res.status(404).json({success: false, error: 'Feedback entry not found.'});
     return;
   }
+  const previousStatus = doc.moderationStatus;
+  if (previousStatus === status) {
+    res.status(409).json({
+      success: false,
+      code: 'DUPLICATE_MODERATION_STATUS',
+      error: `Feedback is already '${previousStatus}'.`,
+    });
+    return;
+  }
+  const now = new Date();
   doc.moderationStatus = status;
   doc.moderationNote = note;
   doc.moderatedByUserId = adminUser._id;
-  doc.moderatedAt = new Date();
+  doc.moderatedAt = now;
+  doc.moderationHistory = [
+    ...(doc.moderationHistory || []),
+    {
+      fromStatus: previousStatus,
+      toStatus: status,
+      note,
+      actorUserId: adminUser._id,
+      actorPlatformId: adminUser.uniquePlatformId || 'ADMIN',
+      moderatedAt: now,
+    },
+  ].slice(-30);
   await doc.save();
 
   await AuditLog.create({
@@ -825,14 +906,37 @@ export async function moderateAdminFeedback(
     actorRole: 'admin',
     action: 'ADMIN_FEEDBACK_MODERATED',
     targetUserId: doc.studentUserId,
-    details: {feedbackId: String(doc._id), eventId: String(doc.eventId), status, note},
+    details: {
+      feedbackId: String(doc._id),
+      eventId: String(doc.eventId),
+      previousStatus,
+      status,
+      note,
+      actorPlatformId: adminUser.uniquePlatformId || null,
+    },
     ipAddress: req.ip || '',
+  }).catch(() => undefined);
+
+  await notifyImportantVolunteeringUpdate({
+    recipientUserId: doc.studentUserId,
+    type: 'feedback',
+    title: `Feedback Moderation Update (${status.replace(/_/g, ' ')})`,
+    message: `Your submitted event feedback status changed from '${previousStatus.replace(/_/g, ' ')}' to '${status.replace(/_/g, ' ')}'.${note ? ` Reason: ${note}` : ''}`,
+    deepLink: `/dashboard?tab=feedback&feedbackId=${String(doc._id)}`,
+    dedupeKey: `fb-mod:${String(doc._id)}:${status}:${now.getTime()}`,
+    now,
   }).catch(() => undefined);
 
   res.status(200).json({
     success: true,
-    message: `Feedback updated to '${status}'.`,
-    feedback: {id: String(doc._id), moderationStatus: doc.moderationStatus},
+    message: `Feedback updated from '${previousStatus}' to '${status}'.`,
+    feedback: {
+      id: String(doc._id),
+      moderationStatus: doc.moderationStatus,
+      moderationNote: doc.moderationNote,
+      moderatedAt: doc.moderatedAt,
+      moderationHistory: doc.moderationHistory.slice(-10).reverse(),
+    },
   });
 }
 
@@ -1161,23 +1265,60 @@ export async function upsertNgoImpactReport(
 
   const evidenceNotes = optionalPlainString(req.body?.evidenceNotes).slice(0, 1500);
 
-  const report = await ImpactReport.findOneAndUpdate(
-    {eventId: event._id},
-    {
-      $set: {
-        ngoUserId: ngoUser._id,
-        beneficiariesReached: Math.round(beneficiariesReached),
-        activitiesSummary,
-        measurableOutcomes,
-        evidenceNotes,
-        evidenceUrls,
-        verificationStatus: 'reported',
-        verifiedByUserId: null,
-        verifiedAt: null,
+  const existing = await ImpactReport.findOne({eventId: event._id});
+  if (existing && existing.verificationStatus === 'verified') {
+    res.status(409).json({
+      success: false,
+      code: 'REPORT_LOCKED_VERIFIED',
+      error:
+        'This impact report has already been independently verified by an administrator and cannot be overwritten.',
+    });
+    return;
+  }
+
+  let report;
+  if (existing) {
+    const prevVersion = Number(existing.version || 1);
+    existing.revisionHistory = [
+      ...(existing.revisionHistory || []),
+      {
+        version: prevVersion,
+        beneficiariesReached: existing.beneficiariesReached,
+        activitiesSummary: existing.activitiesSummary,
+        measurableOutcomes: existing.measurableOutcomes || [],
+        evidenceNotes: existing.evidenceNotes || '',
+        evidenceUrls: existing.evidenceUrls || [],
+        submittedAt: existing.updatedAt || new Date(),
       },
-    },
-    {upsert: true, new: true}
-  );
+    ].slice(-20);
+    existing.version = prevVersion + 1;
+    existing.beneficiariesReached = Math.round(beneficiariesReached);
+    existing.activitiesSummary = activitiesSummary;
+    existing.measurableOutcomes = measurableOutcomes;
+    existing.evidenceNotes = evidenceNotes;
+    existing.evidenceUrls = evidenceUrls;
+    existing.verificationStatus = 'reported';
+    existing.verifiedByUserId = null;
+    existing.verifiedAt = null;
+    await existing.save();
+    report = existing;
+  } else {
+    report = await ImpactReport.create({
+      eventId: event._id,
+      ngoUserId: ngoUser._id,
+      beneficiariesReached: Math.round(beneficiariesReached),
+      activitiesSummary,
+      measurableOutcomes,
+      evidenceNotes,
+      evidenceUrls,
+      verificationStatus: 'reported',
+      verifiedByUserId: null,
+      verifiedAt: null,
+      version: 1,
+      revisionHistory: [],
+      reviewHistory: [],
+    });
+  }
 
   res.status(200).json({
     success: true,
@@ -1369,28 +1510,37 @@ export async function listAdminImpactReports(
 ): Promise<void> {
   const statusFilter = optionalPlainString(req.query.status).toLowerCase();
   const filter: Record<string, unknown> = {};
-  if (statusFilter === 'reported' || statusFilter === 'verified' || statusFilter === 'rejected') {
+  if (
+    statusFilter === 'reported' ||
+    statusFilter === 'changes_requested' ||
+    statusFilter === 'verified' ||
+    statusFilter === 'rejected'
+  ) {
     filter.verificationStatus = statusFilter;
   }
   const [reports, allStatusCounts] = await Promise.all([
     ImpactReport.find(filter).sort({updatedAt: -1}).limit(100).lean(),
     ImpactReport.find({}).select('verificationStatus').lean().catch(() => []),
   ]);
-  const counts = {all: 0, reported: 0, verified: 0, rejected: 0};
+  const counts = {all: 0, reported: 0, changes_requested: 0, verified: 0, rejected: 0};
   for (const row of allStatusCounts) {
     counts.all += 1;
     if (row.verificationStatus === 'reported') counts.reported += 1;
+    else if (row.verificationStatus === 'changes_requested') counts.changes_requested += 1;
     else if (row.verificationStatus === 'verified') counts.verified += 1;
     else if (row.verificationStatus === 'rejected') counts.rejected += 1;
   }
   const evIds = reports.map((r) => r.eventId);
   const ngoIds = reports.map((r) => r.ngoUserId);
-  const [events, ngos, attendances] = await Promise.all([
+  const [events, ngos, ngoUsers, attendances] = await Promise.all([
     evIds.length > 0
       ? Event.find({_id: {$in: evIds}}).select('title category status').lean()
       : [],
     ngoIds.length > 0
       ? NgoProfile.find({userId: {$in: ngoIds}}).select('userId organizationName').lean()
+      : [],
+    ngoIds.length > 0
+      ? User.find({_id: {$in: ngoIds}}).select('uniquePlatformId').lean()
       : [],
     evIds.length > 0
       ? Attendance.find({
@@ -1404,6 +1554,7 @@ export async function listAdminImpactReports(
   ]);
   const evMap = new Map(events.map((e) => [String(e._id), e]));
   const ngoMap = new Map(ngos.map((n) => [String(n.userId), n]));
+  const ngoPidMap = new Map(ngoUsers.map((u) => [String(u._id), u.uniquePlatformId || null]));
   const hrsByEvent = new Map<string, number>();
   const volByEvent = new Map<string, number>();
   for (const a of attendances) {
@@ -1424,6 +1575,7 @@ export async function listAdminImpactReports(
       eventTitle: evMap.get(String(r.eventId))?.title || 'Event',
       category: evMap.get(String(r.eventId))?.category || 'General',
       ngoName: ngoMap.get(String(r.ngoUserId))?.organizationName || 'NGO',
+      ngoPlatformId: ngoPidMap.get(String(r.ngoUserId)) || null,
       beneficiariesReached: r.beneficiariesReached,
       activitiesSummary: r.activitiesSummary,
       measurableOutcomes: r.measurableOutcomes || [],
@@ -1434,6 +1586,9 @@ export async function listAdminImpactReports(
       verificationStatus: r.verificationStatus,
       verificationNote: r.verificationNote || '',
       verifiedAt: r.verifiedAt || null,
+      version: Number(r.version || 1),
+      revisionHistory: (r.revisionHistory || []).slice(-10).reverse(),
+      reviewHistory: (r.reviewHistory || []).slice(-10).reverse(),
       updatedAt: r.updatedAt,
     })),
   });
@@ -1452,10 +1607,16 @@ export async function verifyAdminImpactReport(
   const nextStatus = optionalPlainString(
     req.body?.verificationStatus
   ).toLowerCase() as ImpactVerificationStatus;
-  if (nextStatus !== 'verified' && nextStatus !== 'rejected' && nextStatus !== 'reported') {
+  if (
+    nextStatus !== 'verified' &&
+    nextStatus !== 'rejected' &&
+    nextStatus !== 'changes_requested' &&
+    nextStatus !== 'reported'
+  ) {
     res.status(400).json({
       success: false,
-      error: "verificationStatus must be 'verified', 'rejected', or 'reported' (to reopen a rejected report).",
+      error:
+        "verificationStatus must be 'verified', 'changes_requested', 'rejected', or 'reported' (to reopen).",
     });
     return;
   }
@@ -1477,9 +1638,10 @@ export async function verifyAdminImpactReport(
   }
 
   const allowedTransitions: Record<ImpactVerificationStatus, ImpactVerificationStatus[]> = {
-    reported: ['verified', 'rejected'],
+    reported: ['verified', 'changes_requested', 'rejected'],
+    changes_requested: ['reported', 'verified', 'rejected'],
     verified: [],
-    rejected: ['reported'],
+    rejected: ['reported', 'changes_requested'],
   };
   if (!allowedTransitions[currentStatus]?.includes(nextStatus)) {
     res.status(409).json({
@@ -1488,20 +1650,40 @@ export async function verifyAdminImpactReport(
       error:
         currentStatus === 'verified'
           ? 'This impact report has already been independently verified and cannot be contradicted or re-rejected.'
-          : "A rejected impact report must first be reopened to 'reported' before verification.",
+          : "A rejected impact report must first be reopened to 'reported' or 'changes_requested' before verification.",
+    });
+    return;
+  }
+  if ((nextStatus === 'rejected' || nextStatus === 'changes_requested') && note.length < 5) {
+    res.status(400).json({
+      success: false,
+      error:
+        'Provide a meaningful reason (at least 5 characters) when rejecting an impact report or requesting changes.',
     });
     return;
   }
 
+  const now = new Date();
   report.verificationStatus = nextStatus;
   report.verificationNote = note;
-  if (nextStatus === 'reported') {
+  if (nextStatus === 'reported' || nextStatus === 'changes_requested') {
     report.verifiedByUserId = null;
     report.verifiedAt = null;
   } else {
     report.verifiedByUserId = adminUser._id;
-    report.verifiedAt = new Date();
+    report.verifiedAt = now;
   }
+  report.reviewHistory = [
+    ...(report.reviewHistory || []),
+    {
+      fromStatus: currentStatus,
+      toStatus: nextStatus,
+      note,
+      actorUserId: adminUser._id,
+      actorPlatformId: adminUser.uniquePlatformId || 'ADMIN',
+      reviewedAt: now,
+    },
+  ].slice(-30);
   await report.save();
 
   await AuditLog.create({
@@ -1515,8 +1697,27 @@ export async function verifyAdminImpactReport(
       previousStatus: currentStatus,
       status: nextStatus,
       note,
+      actorPlatformId: adminUser.uniquePlatformId || null,
     },
     ipAddress: req.ip || '',
+  }).catch(() => undefined);
+
+  const statusLabel =
+    nextStatus === 'verified'
+      ? 'Admin Verified'
+      : nextStatus === 'changes_requested'
+        ? 'Changes Requested'
+        : nextStatus === 'rejected'
+          ? 'Rejected'
+          : 'Reopened for Review';
+  await notifyImportantVolunteeringUpdate({
+    recipientUserId: report.ngoUserId,
+    type: 'impact_report',
+    title: `Impact Report ${statusLabel}`,
+    message: `Your social impact report was updated from '${currentStatus.replace(/_/g, ' ')}' to '${statusLabel}'.${note ? ` Reviewer note: ${note}` : ''}`,
+    deepLink: `/dashboard?tab=analytics&eventId=${String(report.eventId)}&reportId=${String(report._id)}`,
+    dedupeKey: `imp-rev:${String(report._id)}:${nextStatus}:${now.getTime()}`,
+    now,
   }).catch(() => undefined);
 
   res.status(200).json({
@@ -1524,12 +1725,16 @@ export async function verifyAdminImpactReport(
     message:
       nextStatus === 'reported'
         ? 'Impact report reopened for pending review.'
-        : `Impact report marked as '${nextStatus}'.`,
+        : nextStatus === 'changes_requested'
+          ? 'Impact report returned to NGO with requested changes.'
+          : `Impact report marked as '${nextStatus}'.`,
     report: {
       id: String(report._id),
       verificationStatus: report.verificationStatus,
       verificationNote: report.verificationNote || '',
       verifiedAt: report.verifiedAt || null,
+      version: Number(report.version || 1),
+      reviewHistory: report.reviewHistory.slice(-10).reverse(),
     },
   });
 }

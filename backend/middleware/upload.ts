@@ -19,7 +19,7 @@ export const uploadVerificationDocs = multer({
   storage: multer.memoryStorage(),
   limits: {
     fileSize: MAX_FILE_SIZE_BYTES,
-    files: 5,
+    files: 6,
   },
   fileFilter: (_req, file, cb) => {
     const mime = (file.mimetype || '').toLowerCase();

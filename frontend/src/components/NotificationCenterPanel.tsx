@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useState} from 'react';
-import {Bell, BellOff, CheckCheck, MapPin, SlidersHorizontal} from 'lucide-react';
+import {ArrowUpRight, Bell, BellOff, CheckCheck, MapPin, SlidersHorizontal} from 'lucide-react';
 import {
   getNotificationPreferences,
   listNotifications,
@@ -9,11 +9,17 @@ import {
   savePushSubscription,
   updateNotificationPreferences,
 } from '../services/api';
+import {
+  resolveNotificationDeepLink,
+  type NotificationUserRole,
+} from '../utils/notificationLinks';
 
 const CATEGORIES = [
   'all',
   'urgent',
   'verification',
+  'compliance',
+  'impact_report',
   'nearby',
   'event',
   'task',
@@ -34,17 +40,24 @@ interface NotificationItem {
   type: string;
   isRead: boolean;
   emailSent?: boolean;
+  deepLink?: string | null;
+  eventId?: string | null;
+  relatedEntityId?: string | null;
   createdAt: string;
 }
 
 interface NotificationCenterPanelProps {
   token: string | null;
+  role?: NotificationUserRole | null;
   showNearbyControls?: boolean;
+  onNavigate?: (deepLink: string, notification: NotificationItem) => void;
 }
 
 export const NotificationCenterPanel: React.FC<NotificationCenterPanelProps> = ({
   token,
+  role,
   showNearbyControls = false,
+  onNavigate,
 }) => {
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -289,39 +302,59 @@ export const NotificationCenterPanel: React.FC<NotificationCenterPanelProps> = (
         ) : items.length === 0 ? (
           <p className="p-4 text-xs text-ink-secondary">No notifications in this filter.</p>
         ) : (
-          items.map((n) => (
-            <div
-              key={n._id}
-              className={`flex flex-col sm:flex-row sm:items-start justify-between gap-3 p-3.5 text-xs ${
-                n.isRead ? 'bg-surface' : 'bg-[#F0FDF4]/60'
-              }`}
-            >
-              <div className="space-y-1 min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded border border-border-subtle bg-surface-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase text-ink-secondary">
-                    {n.type}
-                  </span>
-                  <span className="font-semibold text-ink-primary">{n.title}</span>
-                  {n.emailSent && (
-                    <span className="text-[10px] font-medium text-[#166534]">Email sent</span>
-                  )}
+          items.map((n) => {
+            const deepLink = resolveNotificationDeepLink(n, role);
+            return (
+              <div
+                key={n._id}
+                className={`flex flex-col sm:flex-row sm:items-start justify-between gap-3 p-3.5 text-xs ${
+                  n.isRead ? 'bg-surface' : 'bg-[#F0FDF4]/60'
+                }`}
+              >
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded border border-border-subtle bg-surface-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase text-ink-secondary">
+                      {n.type.replace(/_/g, ' ')}
+                    </span>
+                    <span className="font-semibold text-ink-primary">{n.title}</span>
+                    {n.emailSent && (
+                      <span className="text-[10px] font-medium text-[#166534]">Email sent</span>
+                    )}
+                  </div>
+                  <p className="text-ink-secondary break-words">{n.message}</p>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <p className="text-[10px] text-ink-secondary/80">
+                      {new Date(n.createdAt).toLocaleString()}
+                    </p>
+                    {deepLink && onNavigate && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!n.isRead) {
+                            void handleMarkRead(n._id);
+                          }
+                          onNavigate(deepLink, n);
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-sage hover:underline cursor-pointer"
+                      >
+                        <span>View details</span>
+                        <ArrowUpRight className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <p className="text-ink-secondary break-words">{n.message}</p>
-                <p className="text-[10px] text-ink-secondary/80">
-                  {new Date(n.createdAt).toLocaleString()}
-                </p>
+                {!n.isRead && (
+                  <button
+                    type="button"
+                    onClick={() => void handleMarkRead(n._id)}
+                    className="shrink-0 self-start rounded-lg border border-border-subtle bg-canvas px-2.5 py-1 text-[11px] font-medium text-ink-primary hover:bg-surface-muted transition-colors cursor-pointer"
+                  >
+                    Mark read
+                  </button>
+                )}
               </div>
-              {!n.isRead && (
-                <button
-                  type="button"
-                  onClick={() => void handleMarkRead(n._id)}
-                  className="shrink-0 self-start rounded-lg border border-border-subtle bg-canvas px-2.5 py-1 text-[11px] font-medium text-ink-primary hover:bg-surface-muted transition-colors cursor-pointer"
-                >
-                  Mark read
-                </button>
-              )}
-            </div>
-          ))
+            );
+          })
         )}
       </div>
     </div>

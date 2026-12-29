@@ -6,7 +6,16 @@ export type NgoDocType =
   | 'trust_deed'
   | 'darpan_certificate'
   | 'fcra_certificate'
+  | 'masked_aadhaar'
+  | 'alternative_identity_proof'
+  | 'signing_authority_proof'
   | 'additional_proof';
+
+export type NgoDocumentReviewStatus =
+  | 'pending'
+  | 'approved'
+  | 'rejected'
+  | 'replacement_requested';
 
 export type PrimaryNgoRegistrationType =
   | 'Section 8 Company'
@@ -43,6 +52,10 @@ export interface INgoPrivateDocument {
   accessMode: 'authenticated';
   originalName: string;
   mimeType: string;
+  verificationStatus?: NgoDocumentReviewStatus;
+  reviewNote?: string;
+  reviewedAt?: Date | null;
+  reviewedByAdminId?: mongoose.Types.ObjectId | null;
   uploadedAt: Date;
 }
 
@@ -93,6 +106,10 @@ export interface INgoProfile extends Document {
   } | null;
   registrationVerificationStatus?: 'pending' | 'under_review' | 'verified' | 'rejected' | 're_verification_required';
   registrationVerifiedAt?: Date | null;
+  identityDetailsVerificationStatus?: 'pending' | 'under_review' | 'verified' | 'rejected' | 're_verification_required';
+  identityDetailsVerifiedAt?: Date | null;
+  representativeVerificationStatus?: 'pending' | 'under_review' | 'verified' | 'rejected' | 're_verification_required';
+  representativeVerifiedAt?: Date | null;
   signingAuthorityVerificationStatus?: 'pending' | 'under_review' | 'verified' | 'rejected' | 're_verification_required';
   signingAuthorityVerifiedAt?: Date | null;
   signingAuthorityVerifiedByAdminId?: mongoose.Types.ObjectId | null;
@@ -112,6 +129,9 @@ const ngoDocumentSchema = new Schema<INgoPrivateDocument>(
         'trust_deed',
         'darpan_certificate',
         'fcra_certificate',
+        'masked_aadhaar',
+        'alternative_identity_proof',
+        'signing_authority_proof',
         'additional_proof',
       ],
       required: true,
@@ -146,6 +166,26 @@ const ngoDocumentSchema = new Schema<INgoPrivateDocument>(
     mimeType: {
       type: String,
       required: true,
+    },
+    verificationStatus: {
+      type: String,
+      enum: ['pending', 'approved', 'rejected', 'replacement_requested'],
+      default: 'pending',
+    },
+    reviewNote: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 500,
+    },
+    reviewedAt: {
+      type: Date,
+      default: null,
+    },
+    reviewedByAdminId: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
     },
     uploadedAt: {
       type: Date,
@@ -346,6 +386,18 @@ const ngoProfileSchema = new Schema<INgoProfile>(
       default: 'pending',
     },
     registrationVerifiedAt: {type: Date, default: null},
+    identityDetailsVerificationStatus: {
+      type: String,
+      enum: ['pending', 'under_review', 'verified', 'rejected', 're_verification_required'],
+      default: 'pending',
+    },
+    identityDetailsVerifiedAt: {type: Date, default: null},
+    representativeVerificationStatus: {
+      type: String,
+      enum: ['pending', 'under_review', 'verified', 'rejected', 're_verification_required'],
+      default: 'pending',
+    },
+    representativeVerifiedAt: {type: Date, default: null},
     signingAuthorityVerificationStatus: {
       type: String,
       enum: ['pending', 'under_review', 'verified', 'rejected', 're_verification_required'],

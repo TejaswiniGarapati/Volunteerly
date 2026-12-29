@@ -31,6 +31,10 @@ import {NgoAutomationSummaryCard} from './NgoAutomationSummaryCard';
 import {NgoProfileEnhancements, NgoReliabilityCard} from './NgoEnhancementsPanel';
 import {NotificationCenterPanel} from './NotificationCenterPanel';
 import {
+  ComplianceBanner,
+  ComplianceCompletionPage,
+} from './ComplianceBannerAndPage';
+import {
   approveNgoRegistrationApi,
   createNgoEventApi,
   createNgoEventTaskApi,
@@ -70,6 +74,7 @@ type NgoTopSection =
   | 'create'
   | 'certificates'
   | 'notifications'
+  | 'compliance'
   | 'profile'
   | 'manage';
 type EventManageTab =
@@ -95,6 +100,7 @@ const MAIN_NAV: Array<{
   {id: 'create', label: 'Create Event', icon: CalendarPlus},
   {id: 'certificates', label: 'Certificates', icon: FileCheck2},
   {id: 'notifications', label: 'Notifications', icon: Bell},
+  {id: 'compliance', label: 'Requirements', icon: ShieldCheck},
   {id: 'profile', label: 'My Profile', icon: Building2},
 ];
 
@@ -195,10 +201,15 @@ export function NgoPortal({
     tab?: string;
     eventId?: string;
     invitationId?: string;
+    reportId?: string;
+    feedbackId?: string;
+    userId?: string;
+    logId?: string;
     seq: number;
   } | null;
 } = {}) {
   const {token, user, profile, refreshSession} = useAuth();
+  const [complianceRefreshKey, setComplianceRefreshKey] = useState(0);
   const ngoProfile = profile as NgoProfileDto | null;
 
   const [section, setSection] = useState<NgoTopSection>('dashboard');
@@ -514,8 +525,27 @@ export function NgoPortal({
       'create',
       'certificates',
       'notifications',
+      'compliance',
       'profile',
     ];
+    if (deepLinkTarget.eventId && (deepLinkTarget.tab === 'events' || !deepLinkTarget.tab)) {
+      setSelectedEventId(deepLinkTarget.eventId);
+      setManageTab('overview');
+      setSection('manage');
+      setMobileNavOpen(false);
+      return;
+    }
+    if (
+      deepLinkTarget.tab === 'analytics' &&
+      deepLinkTarget.eventId &&
+      deepLinkTarget.reportId
+    ) {
+      setSelectedEventId(deepLinkTarget.eventId);
+      setManageTab('impact');
+      setSection('manage');
+      setMobileNavOpen(false);
+      return;
+    }
     if (
       deepLinkTarget.tab &&
       validTabs.includes(deepLinkTarget.tab as Exclude<NgoTopSection, 'manage'>)
@@ -1107,6 +1137,23 @@ export function NgoPortal({
 
       {/* Main Content */}
       <div className="flex-1 min-w-0 w-full space-y-6">
+        {section !== 'compliance' && (
+          <ComplianceBanner
+            token={token}
+            role="ngo"
+            refreshKey={complianceRefreshKey}
+            onOpenCompletePage={() => setSection('compliance')}
+          />
+        )}
+
+        {section === 'compliance' && (
+          <ComplianceCompletionPage
+            token={token}
+            role="ngo"
+            onUpdated={() => setComplianceRefreshKey((k) => k + 1)}
+          />
+        )}
+
         {banner && (
           <div
             role="status"
@@ -1423,7 +1470,27 @@ export function NgoPortal({
                 delivery preferences.
               </p>
             </div>
-            <NotificationCenterPanel token={token} />
+            <NotificationCenterPanel
+              token={token}
+              role="ngo"
+              onNavigate={(deepLink) => {
+                try {
+                  const parsed = new URL(deepLink, window.location.origin);
+                  const tab = parsed.searchParams.get('tab');
+                  const evId = parsed.searchParams.get('eventId');
+                  const repId = parsed.searchParams.get('reportId');
+                  if (tab === 'analytics' && evId && repId) {
+                    openManageEvent(evId, 'impact');
+                  } else if ((tab === 'events' || !tab) && evId) {
+                    openManageEvent(evId, 'overview');
+                  } else if (tab) {
+                    setSection(tab as NgoTopSection);
+                  }
+                } catch {
+                  // Ignore malformed links
+                }
+              }}
+            />
           </div>
         )}
 

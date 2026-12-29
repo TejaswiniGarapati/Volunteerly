@@ -13,6 +13,8 @@ import {
   type AdminImpactReportItemDto,
   type AdminPlatformAnalyticsDto,
   type AdminQrOversightResponse,
+  type FeedbackModerationStatusDto,
+  type ImpactVerificationStatusDto,
 } from '../services/api';
 import {HorizontalBarChart, KpiCard, MiniColumnTrendChart} from './AnalyticsCharts';
 
@@ -22,13 +24,26 @@ export function AdminAnalyticsModerationPanel({token}: {token: string | null}) {
   const [impactCounts, setImpactCounts] = useState<{
     all: number;
     reported: number;
+    changes_requested: number;
     verified: number;
     rejected: number;
   } | null>(null);
   const [impactNoteDrafts, setImpactNoteDrafts] = useState<Record<string, string>>({});
   const [impactBusyId, setImpactBusyId] = useState<string | null>(null);
+  const [openImpactHistoryId, setOpenImpactHistoryId] = useState<string | null>(null);
   const impactReqSeqRef = useRef(0);
   const [feedbackList, setFeedbackList] = useState<AdminFeedbackItemDto[]>([]);
+  const [feedbackCounts, setFeedbackCounts] = useState<{
+    all: number;
+    pending_moderation: number;
+    published: number;
+    flagged: number;
+    hidden: number;
+    rejected: number;
+  } | null>(null);
+  const [feedbackNoteDrafts, setFeedbackNoteDrafts] = useState<Record<string, string>>({});
+  const [feedbackBusyId, setFeedbackBusyId] = useState<string | null>(null);
+  const [openFeedbackHistoryId, setOpenFeedbackHistoryId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
@@ -38,8 +53,8 @@ export function AdminAnalyticsModerationPanel({token}: {token: string | null}) {
   const [category, setCategory] = useState('');
   const [status, setStatus] = useState('');
   const [eventId, setEventId] = useState('');
-  const [impactFilter, setImpactFilter] = useState<'reported' | 'verified' | 'rejected' | ''>('');
-  const [feedbackFilter, setFeedbackFilter] = useState<'published' | 'flagged' | 'hidden' | ''>('');
+  const [impactFilter, setImpactFilter] = useState<ImpactVerificationStatusDto | ''>('');
+  const [feedbackFilter, setFeedbackFilter] = useState<FeedbackModerationStatusDto | ''>('');
 
   const load = useCallback(async () => {
     const seq = ++impactReqSeqRef.current;
@@ -65,6 +80,7 @@ export function AdminAnalyticsModerationPanel({token}: {token: string | null}) {
       setImpactReports(strictFiltered);
       if (rRes.counts) setImpactCounts(rRes.counts);
       setFeedbackList(fRes.feedback);
+      if (fRes.counts) setFeedbackCounts(fRes.counts);
     } catch (err) {
       if (seq !== impactReqSeqRef.current) return;
       setError(err instanceof Error ? err.message : 'Could not load platform analytics.');
@@ -94,15 +110,22 @@ export function AdminAnalyticsModerationPanel({token}: {token: string | null}) {
 
   async function handleVerifyImpact(
     reportId: string,
-    nextStatus: 'verified' | 'rejected' | 'reported'
+    nextStatus: ImpactVerificationStatusDto
   ) {
+    const note = (impactNoteDrafts[reportId] || '').trim();
+    if ((nextStatus === 'rejected' || nextStatus === 'changes_requested') && note.length < 5) {
+      setError(
+        'Provide a clear reviewer reason (at least 5 characters) before rejecting or requesting changes.'
+      );
+      return;
+    }
     setError(null);
     setActionMsg(null);
     setImpactBusyId(reportId);
     try {
       const res = await verifyAdminImpactReportApi(token, reportId, {
         verificationStatus: nextStatus,
-        verificationNote: (impactNoteDrafts[reportId] || '').trim() || undefined,
+        verificationNote: note || undefined,
       });
       setActionMsg(res.message);
       setImpactNoteDrafts((prev) => {
@@ -120,16 +143,39 @@ export function AdminAnalyticsModerationPanel({token}: {token: string | null}) {
 
   async function handleModerate(
     feedbackId: string,
-    moderationStatus: 'published' | 'flagged' | 'hidden'
+    moderationStatus: FeedbackModerationStatusDto
   ) {
+    const note = (feedbackNoteDrafts[feedbackId] || '').trim();
+    if (
+      (moderationStatus === 'flagged' ||
+        moderationStatus === 'hidden' ||
+        moderationStatus === 'rejected') &&
+      note.length < 5
+    ) {
+      setError(
+        'Provide a moderation reason (at least 5 characters) before flagging, hiding, or rejecting feedback.'
+      );
+      return;
+    }
     setError(null);
     setActionMsg(null);
+    setFeedbackBusyId(feedbackId);
     try {
-      const res = await moderateAdminFeedbackApi(token, feedbackId, {moderationStatus});
+      const res = await moderateAdminFeedbackApi(token, feedbackId, {
+        moderationStatus,
+        moderationNote: note || undefined,
+      });
       setActionMsg(res.message);
+      setFeedbackNoteDrafts((prev) => {
+        const next = {...prev};
+        delete next[feedbackId];
+        return next;
+      });
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Feedback moderation failed.');
+    } finally {
+      setFeedbackBusyId(null);
     }
   }
 
@@ -269,11 +315,12 @@ export function AdminAnalyticsModerationPanel({token}: {token: string | null}) {
           <select
             aria-label="Filter impact reports by status"
             value={impactFilter}
-            onChange={(e) => setImpactFilter(e.target.value as 'reported' | 'verified' | 'rejected' | '')}
+            onChange={(e) => setImpactFilter(e.target.value as ImpactVerificationStatusDto | '')}
             className="rounded-lg border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-ink-primary"
           >
             <option value="">All Statuses{impactCounts ? ` (${impactCounts.all})` : ''}</option>
             <option value="reported">Organizer Reported — Pending Review{impactCounts ? ` (${impactCounts.reported})` : ''}</option>
+            <option value="changes_requested">Changes Requested{impactCounts ? ` (${impactCounts.changes_requested})` : ''}</option>
             <option value="verified">Independently Admin Verified{impactCounts ? ` (${impactCounts.verified})` : ''}</option>
             <option value="rejected">Rejected{impactCounts ? ` (${impactCounts.rejected})` : ''}</option>
           </select>
@@ -284,16 +331,30 @@ export function AdminAnalyticsModerationPanel({token}: {token: string | null}) {
           <div className="space-y-3">
             {impactReports.map((r) => {
               const isReported = r.verificationStatus === 'reported';
+              const isChangesRequested = r.verificationStatus === 'changes_requested';
               const isVerified = r.verificationStatus === 'verified';
               const isRejected = r.verificationStatus === 'rejected';
               const isBusy = impactBusyId === r.id;
+              const historyOpen = openImpactHistoryId === r.id;
+              const hasHistory =
+                (r.revisionHistory && r.revisionHistory.length > 0) ||
+                (r.reviewHistory && r.reviewHistory.length > 0);
               return (
                 <div key={r.id} className="rounded-lg border border-border-subtle bg-canvas p-4 space-y-2.5 text-xs">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="font-semibold text-ink-primary">{r.eventTitle}</div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-ink-primary">{r.eventTitle}</span>
+                        <span className="rounded border border-border-subtle bg-surface px-1.5 py-0.5 text-[10px] font-mono text-ink-secondary">
+                          v{r.version || 1}
+                        </span>
+                      </div>
                       <div className="text-[11px] text-ink-secondary mt-0.5">
-                        {r.ngoName} · {r.category} · Verified attendance: {r.verifiedVolunteers} volunteers ({r.verifiedHours}h) · Claimed beneficiaries:{' '}
+                        {r.ngoName}
+                        {r.ngoPlatformId ? (
+                          <span className="font-mono text-ink-primary"> ({r.ngoPlatformId})</span>
+                        ) : null}{' '}
+                        · {r.category} · Verified attendance: {r.verifiedVolunteers} volunteers ({r.verifiedHours}h) · Claimed beneficiaries:{' '}
                         <strong className="tabular-nums text-ink-primary">{r.beneficiariesReached}</strong>
                       </div>
                     </div>
@@ -303,17 +364,41 @@ export function AdminAnalyticsModerationPanel({token}: {token: string | null}) {
                           ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#166534]'
                           : isRejected
                             ? 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]'
-                            : 'border-[#FDE68A] bg-[#FEFCE8] text-[#854D0E]'
+                            : isChangesRequested
+                              ? 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]'
+                              : 'border-[#FDE68A] bg-[#FEFCE8] text-[#854D0E]'
                       }`}
                     >
                       {isVerified
                         ? 'Admin Verified'
                         : isRejected
                           ? 'Rejected'
-                          : 'Organizer Reported · Pending'}
+                          : isChangesRequested
+                            ? 'Changes Requested'
+                            : 'Organizer Reported · Pending'}
                     </span>
                   </div>
                   <p className="text-ink-secondary leading-relaxed">{r.activitiesSummary}</p>
+                  {r.evidenceNotes && (
+                    <p className="text-[11px] text-ink-secondary">
+                      <strong className="text-ink-primary">Evidence notes:</strong> {r.evidenceNotes}
+                    </p>
+                  )}
+                  {r.evidenceUrls && r.evidenceUrls.length > 0 && (
+                    <div className="flex flex-wrap gap-2 text-[11px]">
+                      {r.evidenceUrls.map((url, idx) => (
+                        <a
+                          key={`${r.id}-ev-${idx}`}
+                          href={url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-sage underline"
+                        >
+                          Evidence link {idx + 1}
+                        </a>
+                      ))}
+                    </div>
+                  )}
                   {r.verificationNote && (
                     <p className="text-[11px] text-ink-secondary bg-surface border border-border-subtle rounded-md px-2.5 py-1.5">
                       <strong className="text-ink-primary">Reviewer note:</strong> {r.verificationNote}
@@ -321,12 +406,50 @@ export function AdminAnalyticsModerationPanel({token}: {token: string | null}) {
                     </p>
                   )}
 
-                  {isReported && (
-                    <div className="space-y-2 pt-1 border-t border-border-subtle">
+                  {hasHistory && (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setOpenImpactHistoryId(historyOpen ? null : r.id)}
+                        className="text-[11px] font-medium text-sage hover:underline cursor-pointer"
+                      >
+                        {historyOpen ? 'Hide revision & review history' : 'View revision & review history'}
+                      </button>
+                      {historyOpen && (
+                        <div className="mt-2 space-y-2 rounded-lg border border-border-subtle bg-surface p-3 text-[11px]">
+                          {r.reviewHistory && r.reviewHistory.length > 0 && (
+                            <div className="space-y-1">
+                              <div className="font-semibold text-ink-primary">Review Decisions</div>
+                              {r.reviewHistory.map((h, i) => (
+                                <div key={`rv-${i}`} className="text-ink-secondary">
+                                  <span className="font-medium text-ink-primary">{h.fromStatus} → {h.toStatus}</span>
+                                  {h.actorPlatformId ? ` (${h.actorPlatformId})` : ''}
+                                  {h.note ? `: ${h.note}` : ''} · {new Date(h.at).toLocaleString()}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          {r.revisionHistory && r.revisionHistory.length > 0 && (
+                            <div className="space-y-1 pt-1 border-t border-border-subtle">
+                              <div className="font-semibold text-ink-primary">Previous Submissions</div>
+                              {r.revisionHistory.map((rev, i) => (
+                                <div key={`rev-${i}`} className="text-ink-secondary">
+                                  v{rev.version} · Claimed {rev.beneficiariesReached} beneficiaries · {new Date(rev.savedAt).toLocaleString()}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {(isReported || isChangesRequested) && (
+                    <div className="space-y-2 pt-2 border-t border-border-subtle">
                       <input
                         type="text"
                         maxLength={500}
-                        placeholder="Optional verification or rejection note..."
+                        placeholder="Reviewer note (required, min 5 chars, for Reject or Request Changes)..."
                         value={impactNoteDrafts[r.id] || ''}
                         onChange={(e) =>
                           setImpactNoteDrafts((prev) => ({...prev, [r.id]: e.target.value}))
@@ -342,6 +465,16 @@ export function AdminAnalyticsModerationPanel({token}: {token: string | null}) {
                         >
                           {isBusy ? 'Saving...' : 'Mark Independently Verified'}
                         </button>
+                        {!isChangesRequested && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleVerifyImpact(r.id, 'changes_requested')}
+                            className="px-3 py-1.5 text-[11px] font-medium rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8] hover:bg-[#DBEAFE] disabled:opacity-50 cursor-pointer"
+                          >
+                            Request Changes
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={isBusy}
@@ -384,44 +517,150 @@ export function AdminAnalyticsModerationPanel({token}: {token: string | null}) {
 
       <div className="bg-surface border border-border-subtle rounded-xl p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-ink-primary flex items-center gap-1.5">
-            <ShieldAlert className="w-4 h-4 text-[#92400E]" />
-            Volunteer Feedback Moderation
-          </h3>
-          <select value={feedbackFilter} onChange={(e) => setFeedbackFilter(e.target.value as 'published' | 'flagged' | 'hidden' | '')} className="rounded border border-border-subtle bg-canvas px-2 py-1 text-xs">
-            <option value="">All Statuses</option>
-            <option value="published">Published</option>
-            <option value="flagged">Flagged</option>
-            <option value="hidden">Hidden</option>
+          <div>
+            <h3 className="text-sm font-semibold text-ink-primary flex items-center gap-1.5">
+              <ShieldAlert className="w-4 h-4 text-[#92400E]" />
+              Volunteer Feedback Moderation
+            </h3>
+            <p className="text-[11px] text-ink-secondary mt-0.5">
+              Volunteer identity stays hidden from NGOs. Original feedback is preserved with full moderation history.
+            </p>
+          </div>
+          <select
+            aria-label="Filter volunteer feedback by moderation status"
+            value={feedbackFilter}
+            onChange={(e) => setFeedbackFilter(e.target.value as FeedbackModerationStatusDto | '')}
+            className="rounded-lg border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs"
+          >
+            <option value="">All Statuses{feedbackCounts ? ` (${feedbackCounts.all})` : ''}</option>
+            <option value="pending_moderation">Pending Moderation{feedbackCounts ? ` (${feedbackCounts.pending_moderation})` : ''}</option>
+            <option value="published">Published{feedbackCounts ? ` (${feedbackCounts.published})` : ''}</option>
+            <option value="flagged">Flagged{feedbackCounts ? ` (${feedbackCounts.flagged})` : ''}</option>
+            <option value="hidden">Hidden{feedbackCounts ? ` (${feedbackCounts.hidden})` : ''}</option>
+            <option value="rejected">Rejected{feedbackCounts ? ` (${feedbackCounts.rejected})` : ''}</option>
           </select>
         </div>
         {feedbackList.length === 0 ? (
           <p className="text-xs text-ink-secondary">No feedback entries match this filter.</p>
         ) : (
           <div className="space-y-2.5">
-            {feedbackList.map((fb) => (
-              <div key={fb.id} className="rounded-lg border border-border-subtle bg-canvas p-3.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="space-y-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold text-ink-primary">{fb.eventTitle}</span>
-                    <span className="tabular-nums text-[#92400E]">{fb.overallRating}/5</span>
-                    <span className="uppercase text-[10px] font-semibold text-ink-secondary">{fb.moderationStatus}</span>
+            {feedbackList.map((fb) => {
+              const fbBusy = feedbackBusyId === fb.id;
+              const fbHistOpen = openFeedbackHistoryId === fb.id;
+              const hasHist = Boolean(fb.moderationHistory && fb.moderationHistory.length > 0);
+              return (
+                <div key={fb.id} className="rounded-lg border border-border-subtle bg-canvas p-3.5 text-xs space-y-2">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-ink-primary">{fb.eventTitle}</span>
+                        <span className="tabular-nums text-[#92400E]">{fb.overallRating}/5</span>
+                        <span className="rounded border border-border-subtle bg-surface px-1.5 py-0.5 uppercase text-[10px] font-semibold text-ink-secondary">
+                          {fb.moderationStatus.replace(/_/g, ' ')}
+                        </span>
+                      </div>
+                      {(fb.ngoName || fb.ngoPlatformId) && (
+                        <div className="text-[11px] text-ink-secondary">
+                          {fb.ngoName || 'NGO'}
+                          {fb.ngoPlatformId ? (
+                            <span className="font-mono text-ink-primary"> ({fb.ngoPlatformId})</span>
+                          ) : null}
+                        </div>
+                      )}
+                    </div>
+                    <span className="text-[10px] text-ink-secondary">
+                      {new Date(fb.createdAt).toLocaleDateString()}
+                    </span>
                   </div>
                   {fb.comment && <p className="text-ink-secondary">{fb.comment}</p>}
+                  {fb.moderationNote && (
+                    <p className="text-[11px] text-ink-secondary bg-surface border border-border-subtle rounded px-2.5 py-1">
+                      <strong className="text-ink-primary">Moderation note:</strong> {fb.moderationNote}
+                    </p>
+                  )}
+
+                  {hasHist && (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => setOpenFeedbackHistoryId(fbHistOpen ? null : fb.id)}
+                        className="text-[11px] font-medium text-sage hover:underline cursor-pointer"
+                      >
+                        {fbHistOpen ? 'Hide moderation history' : 'View moderation history'}
+                      </button>
+                      {fbHistOpen && (
+                        <div className="mt-1.5 space-y-1 rounded border border-border-subtle bg-surface p-2.5 text-[11px]">
+                          {(fb.moderationHistory || []).map((h, i) => (
+                            <div key={`fh-${i}`} className="text-ink-secondary">
+                              <span className="font-medium text-ink-primary">
+                                {h.fromStatus.replace(/_/g, ' ')} → {h.toStatus.replace(/_/g, ' ')}
+                              </span>
+                              {h.actorPlatformId ? ` (${h.actorPlatformId})` : ''}
+                              {h.note ? `: ${h.note}` : ''} · {new Date(h.at).toLocaleString()}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-border-subtle">
+                    <input
+                      type="text"
+                      maxLength={400}
+                      placeholder="Moderation reason (required, min 5 chars, for Flag / Hide / Reject)..."
+                      value={feedbackNoteDrafts[fb.id] || ''}
+                      onChange={(e) =>
+                        setFeedbackNoteDrafts((prev) => ({...prev, [fb.id]: e.target.value}))
+                      }
+                      className="flex-1 min-w-0 px-2.5 py-1 text-xs bg-surface border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
+                    />
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {fb.moderationStatus !== 'published' && (
+                        <button
+                          type="button"
+                          disabled={fbBusy}
+                          onClick={() => void handleModerate(fb.id, 'published')}
+                          className="px-2.5 py-1 text-[11px] rounded border border-[#BBF7D0] bg-[#F0FDF4] text-[#166534] cursor-pointer disabled:opacity-50"
+                        >
+                          {fb.moderationStatus === 'hidden' ? 'Restore' : 'Publish'}
+                        </button>
+                      )}
+                      {fb.moderationStatus !== 'flagged' && (
+                        <button
+                          type="button"
+                          disabled={fbBusy}
+                          onClick={() => void handleModerate(fb.id, 'flagged')}
+                          className="px-2.5 py-1 text-[11px] rounded border border-[#FDE68A] bg-[#FEFCE8] text-[#854D0E] cursor-pointer disabled:opacity-50"
+                        >
+                          Flag
+                        </button>
+                      )}
+                      {fb.moderationStatus !== 'hidden' && (
+                        <button
+                          type="button"
+                          disabled={fbBusy}
+                          onClick={() => void handleModerate(fb.id, 'hidden')}
+                          className="px-2.5 py-1 text-[11px] rounded border border-[#FECACA] bg-[#FEF2F2] text-[#991B1B] cursor-pointer disabled:opacity-50"
+                        >
+                          Hide
+                        </button>
+                      )}
+                      {fb.moderationStatus !== 'rejected' && (
+                        <button
+                          type="button"
+                          disabled={fbBusy}
+                          onClick={() => void handleModerate(fb.id, 'rejected')}
+                          className="px-2.5 py-1 text-[11px] rounded border border-border-subtle bg-surface text-ink-primary cursor-pointer disabled:opacity-50"
+                        >
+                          Reject
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button type="button" onClick={() => void handleModerate(fb.id, 'published')} className="px-2 py-1 text-[11px] rounded border border-border-subtle bg-surface cursor-pointer">
-                    Publish
-                  </button>
-                  <button type="button" onClick={() => void handleModerate(fb.id, 'flagged')} className="px-2 py-1 text-[11px] rounded border border-[#FDE68A] bg-[#FEFCE8] text-[#854D0E] cursor-pointer">
-                    Flag
-                  </button>
-                  <button type="button" onClick={() => void handleModerate(fb.id, 'hidden')} className="px-2 py-1 text-[11px] rounded border border-[#FECACA] bg-[#FEF2F2] text-[#991B1B] cursor-pointer">
-                    Hide
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

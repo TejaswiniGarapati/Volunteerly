@@ -9,6 +9,7 @@ import {
   reissueTempPassword,
   rejectApplication,
   requestAdditionalDocuments,
+  reviewVerificationDocument,
   sendAdminTestEmail,
   triggerOfficialNgoVerification,
   updateNgoSignatoryAuthorization,
@@ -39,12 +40,15 @@ import {
 import {
   getAdminAutomationStatus,
   resolveAdminEventAnomaly,
+  retryAdminAutomationJob,
   runAdminAutomationTick,
 } from '../controllers/automationController.ts';
+import {adminRunComplianceScan} from '../controllers/complianceController.ts';
 import {
   adminGetNgoReliability,
   adminGetUnifiedExceptionQueue,
   adminGetUserEffectiveness,
+  adminLookupVerificationUsers,
   adminUpdateVerificationWorkflowState,
 } from '../controllers/enhancementController.ts';
 import {getAdminHealthDiagnostics} from '../controllers/healthController.ts';
@@ -105,9 +109,15 @@ export function createAdminRouter(options?: {
     asyncHandler(triggerAdminDigestRun)
   );
   adminRouter.get('/verifications', asyncHandler(listVerifications));
+  adminRouter.get('/verifications/lookup', asyncHandler(adminLookupVerificationUsers));
   adminRouter.get(
     '/verifications/:userId/documents/:docId/preview',
     asyncHandler(previewVerificationDocument)
+  );
+  adminRouter.patch(
+    '/verifications/:userId/documents/:docId/review',
+    adminNotificationActionLimiter,
+    asyncHandler(reviewVerificationDocument)
   );
   adminRouter.post(
     '/verifications/:userId/verify-official',
@@ -195,6 +205,16 @@ export function createAdminRouter(options?: {
     '/automation/events/:eventId/anomalies/resolve',
     adminNotificationActionLimiter,
     asyncHandler(resolveAdminEventAnomaly)
+  );
+  adminRouter.post(
+    '/automation/jobs/:jobKey/retry',
+    adminNotificationActionLimiter,
+    asyncHandler(retryAdminAutomationJob)
+  );
+  adminRouter.post(
+    '/compliance/scan',
+    adminNotificationActionLimiter,
+    asyncHandler(adminRunComplianceScan)
   );
   adminRouter.patch(
     '/verifications/:userId/workflow-state',

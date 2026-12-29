@@ -14,7 +14,10 @@ import {AuditLog} from '../backend/models/AuditLog.ts';
 import {Event} from '../backend/models/Event.ts';
 import {ImpactReport} from '../backend/models/ImpactReport.ts';
 import {NgoProfile} from '../backend/models/NgoProfile.ts';
+import {Notification} from '../backend/models/Notification.ts';
+import {NotificationLog} from '../backend/models/NotificationLog.ts';
 import {StudentProfile} from '../backend/models/StudentProfile.ts';
+import {User} from '../backend/models/User.ts';
 
 function chainable<T>(value: T) {
   const q: any = {
@@ -288,6 +291,8 @@ describe('Admin Social Impact Report Verification Queue', () => {
       chainable([{_id: evId, title: 'Camp', category: 'Health', status: 'completed'}])) as any);
     stub(NgoProfile as any, 'find', (() =>
       chainable([{userId: ngoId, organizationName: 'Health NGO'}])) as any);
+    stub(User as any, 'find', (() =>
+      chainable([{_id: ngoId, uniquePlatformId: 'VOL-NGO-2026-0001'}])) as any);
     stub(Attendance as any, 'find', (() => chainable([{eventId: evId, hoursServed: 4}])) as any);
 
     const {res, state} = mockRes();
@@ -301,6 +306,7 @@ describe('Admin Social Impact Report Verification Queue', () => {
     assert.deepEqual(state.body?.counts, {
       all: 4,
       reported: 2,
+      changes_requested: 0,
       verified: 1,
       rejected: 1,
     });
@@ -327,6 +333,11 @@ describe('Admin Social Impact Report Verification Queue', () => {
     };
 
     stub(ImpactReport as any, 'findById', (async () => doc) as any);
+    stub(Event as any, 'findById', (() => chainable({_id: eventId, title: 'Camp'})) as any);
+    stub(User as any, 'findById', (() => chainable({_id: ngoId, email: 'ngo@example.org'})) as any);
+    stub(Notification as any, 'create', (async () => ({})) as any);
+    stub(NotificationLog as any, 'findOne', (() => chainable(null)) as any);
+    stub(NotificationLog as any, 'create', (async () => ({})) as any);
     stub(AuditLog as any, 'create', (async (entry: any) => {
       audits.push(entry);
       return entry;

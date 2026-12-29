@@ -3,7 +3,16 @@ import mongoose, {Schema, type Document, type Model} from 'mongoose';
 export type StudentDocType =
   | 'college_id_card'
   | 'bonafide_certificate'
+  | 'letter_of_conduct'
+  | 'masked_aadhaar'
+  | 'alternative_identity_proof'
   | 'additional_proof';
+
+export type DocumentReviewStatus =
+  | 'pending'
+  | 'approved'
+  | 'rejected'
+  | 'replacement_requested';
 
 export interface IPrivateDocument {
   _id: mongoose.Types.ObjectId;
@@ -15,6 +24,10 @@ export interface IPrivateDocument {
   accessMode: 'authenticated';
   originalName: string;
   mimeType: string;
+  verificationStatus?: DocumentReviewStatus;
+  reviewNote?: string;
+  reviewedAt?: Date | null;
+  reviewedByAdminId?: mongoose.Types.ObjectId | null;
   uploadedAt: Date;
 }
 
@@ -60,7 +73,14 @@ const studentDocumentSchema = new Schema<IPrivateDocument>(
   {
     docType: {
       type: String,
-      enum: ['college_id_card', 'bonafide_certificate', 'additional_proof'],
+      enum: [
+        'college_id_card',
+        'bonafide_certificate',
+        'letter_of_conduct',
+        'masked_aadhaar',
+        'alternative_identity_proof',
+        'additional_proof',
+      ],
       required: true,
     },
     cloudinaryPublicId: {
@@ -93,6 +113,26 @@ const studentDocumentSchema = new Schema<IPrivateDocument>(
     mimeType: {
       type: String,
       required: true,
+    },
+    verificationStatus: {
+      type: String,
+      enum: ['pending', 'approved', 'rejected', 'replacement_requested'],
+      default: 'pending',
+    },
+    reviewNote: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 500,
+    },
+    reviewedAt: {
+      type: Date,
+      default: null,
+    },
+    reviewedByAdminId: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
     },
     uploadedAt: {
       type: Date,
@@ -175,7 +215,7 @@ const studentProfileSchema = new Schema<IStudentProfile>(
       type: [studentDocumentSchema],
       validate: {
         validator: (docs: IPrivateDocument[]) => Array.isArray(docs) && docs.length >= 1,
-        message: 'At least one proof document (College ID Card or Bonafide Certificate) is required.',
+        message: 'Required proof documents (College ID/Bonafide/LOC and Masked Aadhaar or alternative proof) must be uploaded.',
       },
     },
     totalCredits: {

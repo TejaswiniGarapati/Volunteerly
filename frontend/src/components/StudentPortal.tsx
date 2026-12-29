@@ -28,6 +28,10 @@ import {useAuth} from '../context/AuthContext';
 import {StudentCertificatesSection} from './StudentCertificatesSection';
 import {NotificationCenterPanel} from './NotificationCenterPanel';
 import {
+  ComplianceBanner,
+  ComplianceCompletionPage,
+} from './ComplianceBannerAndPage';
+import {
   StudentEffectivenessCard,
   StudentNearbyOpportunitiesCard,
   StudentProfileEnhancements,
@@ -89,6 +93,7 @@ type StudentSection =
   | 'history'
   | 'interests'
   | 'notifications'
+  | 'compliance'
   | 'profile';
 
 const NAV_ITEMS: Array<{
@@ -111,6 +116,7 @@ const NAV_ITEMS: Array<{
   {id: 'history', label: 'Engagement History', icon: History},
   {id: 'interests', label: 'Interests', icon: SlidersHorizontal},
   {id: 'notifications', label: 'Notifications', icon: Bell},
+  {id: 'compliance', label: 'Requirements', icon: CheckCircle2},
   {id: 'profile', label: 'My Profile', icon: UserCog},
 ];
 
@@ -178,10 +184,15 @@ export function StudentPortal({
     tab?: string;
     eventId?: string;
     invitationId?: string;
+    reportId?: string;
+    feedbackId?: string;
+    userId?: string;
+    logId?: string;
     seq: number;
   } | null;
 } = {}) {
   const {token, user, refreshSession} = useAuth();
+  const [complianceRefreshKey, setComplianceRefreshKey] = useState(0);
   const [section, setSection] = useState<StudentSection>('overview');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [highlightInvitationId, setHighlightInvitationId] = useState<string | undefined>(
@@ -460,9 +471,15 @@ export function StudentPortal({
       'history',
       'interests',
       'notifications',
+      'compliance',
       'profile',
     ];
-    if (deepLinkTarget.tab && validTabs.includes(deepLinkTarget.tab as StudentSection)) {
+    if (deepLinkTarget.tab === 'feedback') {
+      setSection('history');
+    } else if (
+      deepLinkTarget.tab &&
+      validTabs.includes(deepLinkTarget.tab as StudentSection)
+    ) {
       setSection(deepLinkTarget.tab as StudentSection);
     }
     if (deepLinkTarget.invitationId) {
@@ -738,6 +755,23 @@ export function StudentPortal({
               Dismiss
             </button>
           </div>
+        )}
+
+        {section !== 'compliance' && (
+          <ComplianceBanner
+            token={token}
+            role="student"
+            refreshKey={complianceRefreshKey}
+            onOpenCompletePage={() => setSection('compliance')}
+          />
+        )}
+
+        {section === 'compliance' && (
+          <ComplianceCompletionPage
+            token={token}
+            role="student"
+            onUpdated={() => setComplianceRefreshKey((k) => k + 1)}
+          />
         )}
 
         {/* OVERVIEW */}
@@ -2003,7 +2037,28 @@ export function StudentPortal({
         {/* NOTIFICATIONS & PREFERENCES */}
         {section === 'notifications' && (
           <div className="space-y-6 min-w-0">
-            <NotificationCenterPanel token={token} showNearbyControls />
+            <NotificationCenterPanel
+              token={token}
+              role="student"
+              showNearbyControls
+              onNavigate={(deepLink) => {
+                try {
+                  const parsed = new URL(deepLink, window.location.origin);
+                  const tab = parsed.searchParams.get('tab');
+                  const evId = parsed.searchParams.get('eventId');
+                  if (tab === 'feedback') {
+                    setSection('history');
+                  } else if (tab) {
+                    setSection(tab as StudentSection);
+                  }
+                  if (evId && (!tab || tab === 'discover' || tab === 'registrations')) {
+                    void openEventDetail(evId);
+                  }
+                } catch {
+                  // Ignore malformed links
+                }
+              }}
+            />
             <NotificationPreferencesSection
               token={token}
               onBanner={setBanner}

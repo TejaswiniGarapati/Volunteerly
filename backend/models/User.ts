@@ -56,6 +56,34 @@ export interface IVerificationHistoryEntry {
   changedAt: Date;
 }
 
+export type ComplianceStatus =
+  | 'compliant'
+  | 'action_required'
+  | 'pending_review'
+  | 'restricted';
+
+export interface IComplianceHistoryEntry {
+  action: string;
+  note: string;
+  actorRole: 'admin' | 'ngo' | 'student' | 'system';
+  at: Date;
+}
+
+export interface IComplianceState {
+  required: boolean;
+  status: ComplianceStatus;
+  missingRequirements: string[];
+  deadlineAt?: Date | null;
+  gracePeriodDays?: number;
+  declarationAccepted: boolean;
+  declarationAcceptedAt?: Date | null;
+  initialEmailSentAt?: Date | null;
+  lastReminderSentAt?: Date | null;
+  reminderCount: number;
+  lastCheckedAt?: Date | null;
+  history: IComplianceHistoryEntry[];
+}
+
 export interface IUser extends Document {
   email: string;
   role: UserRole;
@@ -81,6 +109,7 @@ export interface IUser extends Document {
   verificationReviewedByAdminId?: mongoose.Types.ObjectId | null;
   verificationHistory?: IVerificationHistoryEntry[];
   identityVerification?: IIdentityVerificationMeta;
+  compliance?: IComplianceState;
   profileImage?: IProfileImageAsset | null;
   createdAt: Date;
   updatedAt: Date;
@@ -270,6 +299,47 @@ const userSchema = new Schema<IUser>(
         {_id: false}
       ),
       default: () => ({method: 'none', status: 'pending', consentGiven: false}),
+    },
+    compliance: {
+      type: new Schema<IComplianceState>(
+        {
+          required: {type: Boolean, default: false},
+          status: {
+            type: String,
+            enum: ['compliant', 'action_required', 'pending_review', 'restricted'],
+            default: 'compliant',
+          },
+          missingRequirements: {type: [String], default: []},
+          deadlineAt: {type: Date, default: null},
+          gracePeriodDays: {type: Number, default: 30, min: 1, max: 365},
+          declarationAccepted: {type: Boolean, default: false},
+          declarationAcceptedAt: {type: Date, default: null},
+          initialEmailSentAt: {type: Date, default: null},
+          lastReminderSentAt: {type: Date, default: null},
+          reminderCount: {type: Number, default: 0, min: 0},
+          lastCheckedAt: {type: Date, default: null},
+          history: {
+            type: [
+              new Schema<IComplianceHistoryEntry>(
+                {
+                  action: {type: String, required: true, trim: true, maxlength: 100},
+                  note: {type: String, default: '', trim: true, maxlength: 400},
+                  actorRole: {
+                    type: String,
+                    enum: ['admin', 'ngo', 'student', 'system'],
+                    default: 'system',
+                  },
+                  at: {type: Date, default: Date.now},
+                },
+                {_id: false}
+              ),
+            ],
+            default: [],
+          },
+        },
+        {_id: false}
+      ),
+      default: undefined,
     },
     profileImage: {
       type: new Schema<IProfileImageAsset>(

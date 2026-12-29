@@ -964,10 +964,15 @@ test('Sub-Phase 4D E2E: Authentication, Role Guards, Complete Student & NGO & Ad
       fd.append('department', 'Computer Science');
       fd.append('yearOfStudy', '3rd Year');
       fd.append('studentRollNumber', roll);
-      fd.append('docType', 'college_id_card');
+      fd.append('academicDocType', 'college_id_card');
+      fd.append('identityDocType', 'masked_aadhaar');
+      fd.append('identityConsent', 'true');
+      fd.append('maskedAadhaarConfirmed', 'true');
+      fd.append('maskedLast4', '4321');
       fd.append('skills', 'First Aid, Teaching');
       fd.append('bio', 'E2E volunteer applicant.');
-      fd.append('documents', createTestPdfBlob(), `${roll}.pdf`);
+      fd.append('academicProof', createTestPdfBlob(), `${roll}.pdf`);
+      fd.append('identityProof', createTestPdfBlob(), `${roll}_masked_aadhaar.pdf`);
       return fd;
     };
 
@@ -1108,8 +1113,14 @@ test('Sub-Phase 4D E2E: Authentication, Role Guards, Complete Student & NGO & Ad
       fd.append('contactPhone', '9876543211');
       fd.append('email', email);
       fd.append('missionStatement', 'E2E isolated NGO testing workflow.');
-      fd.append('docType', 'registration_certificate');
-      fd.append('documents', createTestPdfBlob(), 'ngo_cert.pdf');
+      fd.append('registrationDocType', 'registration_certificate');
+      fd.append('identityDocType', 'masked_aadhaar');
+      fd.append('identityConsent', 'true');
+      fd.append('maskedAadhaarConfirmed', 'true');
+      fd.append('maskedLast4', '8765');
+      fd.append('registrationProof', createTestPdfBlob(), 'ngo_cert.pdf');
+      fd.append('identityProof', createTestPdfBlob(), 'rep_masked_aadhaar.pdf');
+      fd.append('signingAuthorityProof', createTestPdfBlob(), 'signing_authority.pdf');
       return fd;
     };
 

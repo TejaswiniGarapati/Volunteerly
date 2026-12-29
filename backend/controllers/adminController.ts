@@ -45,6 +45,24 @@ import {
   runVerificationByAdapter,
 } from '../services/verification/verificationOrchestrator.ts';
 import type {VerificationAdapterKey} from '../services/verification/types.ts';
+import {
+  ALLOWED_VERIFICATION_TRANSITIONS,
+  computeNgoVerificationBadges,
+  computeStudentVerificationBadges,
+  resolveAdminTargetUser,
+  resolveEffectiveWorkflowState,
+} from '../services/verificationEngineService.ts';
+import {
+  NGO_IDENTITY_DOC_TYPES,
+  NGO_REGISTRATION_DOC_TYPES,
+  NGO_SIGNING_DOC_TYPES,
+  STUDENT_ACADEMIC_DOC_TYPES,
+  STUDENT_IDENTITY_DOC_TYPES,
+  evaluateNgoDocumentChecklist,
+  evaluateStudentDocumentChecklist,
+  formatDocTypeLabel,
+  type DocumentReviewStatus,
+} from '../utils/requiredDocuments.ts';
 import {assertPlainString, escapeHtml, optionalPlainString} from '../utils/sanitize.ts';
 
 const MANUAL_NGO_SOURCES = new Set<VerificationSource>([
@@ -101,6 +119,8 @@ export async function listVerifications(
 ): Promise<void> {
   const roleFilter = optionalPlainString(req.query?.role) || 'all';
   const statusFilter = optionalPlainString(req.query?.status) || 'all';
+  const stateFilter = optionalPlainString(req.query?.verificationState) || 'all';
+  const searchQ = optionalPlainString(req.query?.q).slice(0, 120);
   const {page, limit, skip} = parseAdminPagination(
     req.query as Record<string, unknown> | undefined
   );
@@ -121,6 +141,54 @@ export async function listVerifications(
     statusFilter === 'suspended'
   ) {
     query.status = statusFilter;
+  }
+
+  if (
+    stateFilter === 'pending' ||
+    stateFilter === 'under_review' ||
+    stateFilter === 'verified' ||
+    stateFilter === 'rejected' ||
+    stateFilter === 're_verification_required' ||
+    stateFilter === 'suspended' ||
+    stateFilter === 'revoked'
+  ) {
+    query.verificationState = stateFilter;
+  }
+
+  if (searchQ) {
+    const safeRegex = new RegExp(searchQ.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const [matchedStudents, matchedNgos] = await Promise.all([
+      roleFilter === 'ngo'
+        ? []
+        : StudentProfile.find({
+            $or: [{fullName: safeRegex}, {studentRollNumber: safeRegex}, {institution: safeRegex}],
+          })
+            .select('userId')
+            .limit(80)
+            .lean(),
+      roleFilter === 'student'
+        ? []
+        : NgoProfile.find({
+            $or: [
+              {organizationName: safeRegex},
+              {registrationNumber: safeRegex},
+              {authorizedSignatoryName: safeRegex},
+            ],
+          })
+            .select('userId')
+            .limit(80)
+            .lean(),
+    ]);
+    const matchedIds = [
+      ...matchedStudents.map((s) => s.userId),
+      ...matchedNgos.map((n) => n.userId),
+    ];
+    query.$or = [
+      {uniquePlatformId: safeRegex},
+      {email: safeRegex},
+      ...(matchedIds.length > 0 ? [{_id: {$in: matchedIds}}] : []),
+      ...(mongoose.isValidObjectId(searchQ) ? [{_id: new mongoose.Types.ObjectId(searchQ)}] : []),
+    ];
   }
 
   const [users, total] = await Promise.all([
@@ -167,9 +235,9 @@ export async function listVerifications(
 
   const items = users.map((u) => {
     const id = String(u._id);
+    const studentProf = u.role === 'student' ? studentMap.get(id) || null : null;
     const ngoProf = u.role === 'ngo' ? ngoMap.get(id) || null : null;
-    const profile =
-      u.role === 'student' ? studentMap.get(id) || null : ngoProf;
+    const profile = u.role === 'student' ? studentProf : ngoProf;
     const verificationLogs = u.role === 'ngo' ? logMap.get(id) || [] : [];
     const approvalEligibility =
       u.role === 'ngo' && ngoProf
@@ -178,6 +246,16 @@ export async function listVerifications(
             logsNewestFirst: verificationLogs,
           })
         : null;
+    const workflowState = resolveEffectiveWorkflowState(u);
+    const verificationBadges =
+      u.role === 'student'
+        ? computeStudentVerificationBadges(u, studentProf)
+        : computeNgoVerificationBadges(u, ngoProf);
+
+    const documentChecklist =
+      u.role === 'student'
+        ? evaluateStudentDocumentChecklist(studentProf?.documents || [])
+        : evaluateNgoDocumentChecklist(ngoProf?.documents || []);
 
     return {
       user: {
@@ -186,6 +264,20 @@ export async function listVerifications(
         role: u.role,
         uniquePlatformId: u.uniquePlatformId || null,
         status: u.status,
+        verificationState: workflowState,
+        allowedNextStates: ALLOWED_VERIFICATION_TRANSITIONS[workflowState] || [],
+        verificationExpiresAt: u.verificationExpiresAt || null,
+        verificationReviewedAt: u.verificationReviewedAt || null,
+        verificationHistory: (u.verificationHistory || []).slice(-20).reverse(),
+        identityVerification: {
+          method: u.identityVerification?.method || 'none',
+          status: u.identityVerification?.status || 'pending',
+          consentGiven: Boolean(u.identityVerification?.consentGiven),
+          maskedLast4: u.identityVerification?.maskedLast4 || '',
+          providerReference: u.identityVerification?.providerReference || '',
+          verifiedAt: u.identityVerification?.verifiedAt || null,
+          notes: u.identityVerification?.notes || '',
+        },
         mustChangePassword: u.mustChangePassword,
         tempPasswordUsed: u.tempPasswordUsed,
         tempPasswordExpiresAt: u.tempPasswordExpiresAt || null,
@@ -195,6 +287,8 @@ export async function listVerifications(
         createdAt: u.createdAt,
       },
       profile,
+      documentChecklist,
+      verificationBadges,
       verificationLogs,
       approvalEligibility,
     };
@@ -218,19 +312,17 @@ export async function previewVerificationDocument(
   res: Response
 ): Promise<void> {
   const {userId, docId} = req.params;
-  if (
-    !mongoose.isValidObjectId(userId) ||
-    !mongoose.isValidObjectId(docId)
-  ) {
-    res.status(400).json({success: false, error: 'Invalid user or document ID.'});
+  if (!mongoose.isValidObjectId(docId)) {
+    res.status(400).json({success: false, error: 'Invalid document ID.'});
     return;
   }
 
-  const user = await User.findById(userId);
-  if (!user || (user.role !== 'student' && user.role !== 'ngo')) {
-    res.status(404).json({success: false, error: 'Applicant not found.'});
+  const resolved = await resolveAdminTargetUser(userId);
+  if (!resolved.ok) {
+    res.status(resolved.status).json({success: false, error: resolved.error});
     return;
   }
+  const user = resolved.user;
 
   let matchedDoc:
     | {
@@ -280,21 +372,304 @@ export async function previewVerificationDocument(
   res.status(200).send(buffer);
 }
 
+const VALID_DOC_DECISIONS = new Set<DocumentReviewStatus>([
+  'approved',
+  'rejected',
+  'replacement_requested',
+]);
+
+export async function reviewVerificationDocument(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const {userId, docId} = req.params;
+  if (!mongoose.isValidObjectId(docId)) {
+    res.status(400).json({success: false, error: 'Invalid document ID.'});
+    return;
+  }
+
+  const decision = assertPlainString(req.body?.decision, 'Review decision') as DocumentReviewStatus;
+  if (!VALID_DOC_DECISIONS.has(decision)) {
+    res.status(400).json({
+      success: false,
+      error: 'Decision must be approved, rejected, or replacement_requested.',
+    });
+    return;
+  }
+
+  const note = optionalPlainString(req.body?.note).slice(0, 500);
+  if (decision !== 'approved' && note.length < 5) {
+    res.status(400).json({
+      success: false,
+      error:
+        'Provide a clear review note (at least 5 characters) when rejecting a document or requesting a replacement.',
+    });
+    return;
+  }
+
+  const resolved = await resolveAdminTargetUser(userId);
+  if (!resolved.ok) {
+    res.status(resolved.status).json({success: false, code: resolved.code, error: resolved.error});
+    return;
+  }
+  const user = resolved.user;
+  const now = new Date();
+  const mappedReqStatus =
+    decision === 'approved'
+      ? 'verified'
+      : decision === 'rejected'
+        ? 'rejected'
+        : 're_verification_required';
+
+  let updatedDoc: {
+    _id: string;
+    docType: string;
+    originalName: string;
+    verificationStatus: DocumentReviewStatus;
+    reviewNote: string;
+    reviewedAt: Date;
+  } | null = null;
+  let documentChecklist;
+  let badges;
+  let recipientName = user.email;
+
+  if (user.role === 'student') {
+    const profile = await StudentProfile.findOne({userId: user._id});
+    if (!profile) {
+      res.status(404).json({success: false, error: 'Student profile not found.'});
+      return;
+    }
+    recipientName = profile.fullName;
+    const doc = profile.documents.find((d) => String(d._id) === docId);
+    if (!doc) {
+      res.status(404).json({success: false, error: 'Document not found.'});
+      return;
+    }
+
+    // Enforce consent before approving identity proof
+    if (
+      STUDENT_IDENTITY_DOC_TYPES.has(doc.docType) &&
+      decision === 'approved' &&
+      !user.identityVerification?.consentGiven
+    ) {
+      res.status(400).json({
+        success: false,
+        code: 'IDENTITY_CONSENT_REQUIRED',
+        error:
+          'Identity document cannot be approved without explicit student consent on record.',
+      });
+      return;
+    }
+
+    doc.verificationStatus = decision;
+    doc.reviewNote = note;
+    doc.reviewedAt = now;
+    doc.reviewedByAdminId = req.authUser!._id;
+
+    // Independently update ONLY the matching requirement category
+    if (STUDENT_ACADEMIC_DOC_TYPES.has(doc.docType)) {
+      profile.collegeVerificationStatus = mappedReqStatus;
+      profile.collegeVerifiedAt = decision === 'approved' ? now : null;
+    } else if (STUDENT_IDENTITY_DOC_TYPES.has(doc.docType)) {
+      const existingMeta = user.identityVerification || {
+        method: 'masked_document' as const,
+        status: 'pending' as const,
+        consentGiven: false,
+      };
+      user.identityVerification = {
+        ...existingMeta,
+        status: mappedReqStatus,
+        verifiedAt: decision === 'approved' ? now : null,
+        verifiedByAdminId: decision === 'approved' ? req.authUser!._id : null,
+      };
+    }
+
+    await profile.save();
+    updatedDoc = {
+      _id: String(doc._id),
+      docType: doc.docType,
+      originalName: doc.originalName,
+      verificationStatus: decision,
+      reviewNote: note,
+      reviewedAt: now,
+    };
+    documentChecklist = evaluateStudentDocumentChecklist(profile.documents);
+    badges = computeStudentVerificationBadges(user, profile, now);
+  } else {
+    const profile = await NgoProfile.findOne({userId: user._id});
+    if (!profile) {
+      res.status(404).json({success: false, error: 'NGO profile not found.'});
+      return;
+    }
+    recipientName = profile.organizationName;
+    const doc = profile.documents.find((d) => String(d._id) === docId);
+    if (!doc) {
+      res.status(404).json({success: false, error: 'Document not found.'});
+      return;
+    }
+
+    if (
+      NGO_IDENTITY_DOC_TYPES.has(doc.docType) &&
+      decision === 'approved' &&
+      !user.identityVerification?.consentGiven
+    ) {
+      res.status(400).json({
+        success: false,
+        code: 'IDENTITY_CONSENT_REQUIRED',
+        error:
+          'Representative identity document cannot be approved without explicit consent on record.',
+      });
+      return;
+    }
+
+    doc.verificationStatus = decision;
+    doc.reviewNote = note;
+    doc.reviewedAt = now;
+    doc.reviewedByAdminId = req.authUser!._id;
+
+    // Independently update ONLY the matching NGO requirement category
+    if (NGO_REGISTRATION_DOC_TYPES.has(doc.docType)) {
+      profile.registrationVerificationStatus = mappedReqStatus;
+      profile.registrationVerifiedAt = decision === 'approved' ? now : null;
+    } else if (NGO_IDENTITY_DOC_TYPES.has(doc.docType)) {
+      const existingMeta = user.identityVerification || {
+        method: 'masked_document' as const,
+        status: 'pending' as const,
+        consentGiven: false,
+      };
+      user.identityVerification = {
+        ...existingMeta,
+        status: mappedReqStatus,
+        verifiedAt: decision === 'approved' ? now : null,
+        verifiedByAdminId: decision === 'approved' ? req.authUser!._id : null,
+      };
+    } else if (NGO_SIGNING_DOC_TYPES.has(doc.docType)) {
+      profile.signingAuthorityVerificationStatus = mappedReqStatus;
+      profile.signingAuthorityVerifiedAt = decision === 'approved' ? now : null;
+      profile.signingAuthorityVerifiedByAdminId =
+        decision === 'approved' ? req.authUser!._id : null;
+      profile.certificateIssuanceAuthorized = decision === 'approved';
+      if (note) {
+        profile.signingAuthorityProofNote = note;
+      }
+    }
+
+    await profile.save();
+    updatedDoc = {
+      _id: String(doc._id),
+      docType: doc.docType,
+      originalName: doc.originalName,
+      verificationStatus: decision,
+      reviewNote: note,
+      reviewedAt: now,
+    };
+    documentChecklist = evaluateNgoDocumentChecklist(profile.documents);
+    badges = computeNgoVerificationBadges(user, profile, now);
+  }
+
+  let emailDelivery: {sent: boolean; error?: string} | null = null;
+  if (decision === 'replacement_requested' && user.status !== 'approved') {
+    const rawResubmitToken = generateOpaqueToken();
+    const expiresAt = new Date(Date.now() + RESUBMIT_TOKEN_TTL_MS);
+    const previousState = resolveEffectiveWorkflowState(user, now);
+    const label = formatDocTypeLabel(updatedDoc.docType);
+    const requestMessage = `Replacement requested for ${label}: ${note}`;
+
+    user.status = 'more_docs_needed';
+    user.verificationState = 're_verification_required';
+    user.verificationReviewedAt = now;
+    user.verificationReviewedByAdminId = req.authUser!._id;
+    user.additionalDocsRequestedNote = requestMessage;
+    user.resubmitTokenHash = hashOpaqueToken(rawResubmitToken);
+    user.resubmitTokenExpiresAt = expiresAt;
+    user.verificationHistory = [
+      ...(user.verificationHistory || []),
+      {
+        fromState: previousState,
+        toState: 're_verification_required' as const,
+        reason: requestMessage,
+        actorUserId: req.authUser!._id,
+        actorRole: 'admin' as const,
+        changedAt: now,
+      },
+    ].slice(-50);
+
+    const resubmitUrl = `${env.appUrl}?resubmitToken=${encodeURIComponent(
+      rawResubmitToken
+    )}&email=${encodeURIComponent(user.email)}`;
+    const emailPayload = buildRequestDocsEmail({
+      recipientName,
+      roleLabel: user.role === 'student' ? 'Student Volunteer' : 'NGO Organizer',
+      remarks: requestMessage,
+      resubmitUrl,
+      expiresAt,
+    });
+    emailDelivery = await sendTransactionalEmail({
+      to: user.email,
+      ...emailPayload,
+    });
+  } else {
+    user.verificationReviewedAt = now;
+    user.verificationReviewedByAdminId = req.authUser!._id;
+  }
+
+  await user.save();
+
+  await Notification.create({
+    recipientUserId: user._id,
+    title:
+      decision === 'approved'
+        ? `Document Approved: ${formatDocTypeLabel(updatedDoc.docType)}`
+        : decision === 'rejected'
+          ? `Document Rejected: ${formatDocTypeLabel(updatedDoc.docType)}`
+          : `Replacement Requested: ${formatDocTypeLabel(updatedDoc.docType)}`,
+    message:
+      note ||
+      `Your uploaded ${formatDocTypeLabel(updatedDoc.docType)} was marked as ${decision.replace(/_/g, ' ')}.`,
+    type: 'verification',
+    emailSent: Boolean(emailDelivery?.sent),
+    emailError: emailDelivery?.error || null,
+    relatedEntityId: String(user._id),
+  });
+
+  await AuditLog.create({
+    actorUserId: req.authUser!._id,
+    actorRole: 'admin',
+    action: 'DOCUMENT_REVIEWED',
+    targetUserId: user._id,
+    details: {
+      uniquePlatformId: user.uniquePlatformId || null,
+      docId: updatedDoc._id,
+      docType: updatedDoc.docType,
+      decision,
+      hasNote: Boolean(note),
+      emailSent: Boolean(emailDelivery?.sent),
+    },
+    ipAddress: req.ip || '',
+  });
+
+  res.status(200).json({
+    success: true,
+    message: `${formatDocTypeLabel(updatedDoc.docType)} marked as '${decision.replace(/_/g, ' ')}'.`,
+    document: updatedDoc,
+    documentChecklist,
+    badges,
+    identityVerification: user.identityVerification || null,
+    emailDelivery,
+  });
+}
+
 export async function recordNgoVerificationLog(
   req: AuthenticatedRequest,
   res: Response
 ): Promise<void> {
   const {userId} = req.params;
-  if (!mongoose.isValidObjectId(userId)) {
-    res.status(400).json({success: false, error: 'Invalid user ID.'});
+  const resolved = await resolveAdminTargetUser(userId, {expectedRole: 'ngo'});
+  if (!resolved.ok) {
+    res.status(resolved.status).json({success: false, error: resolved.error});
     return;
   }
-
-  const targetUser = await User.findById(userId);
-  if (!targetUser || targetUser.role !== 'ngo') {
-    res.status(404).json({success: false, error: 'NGO applicant not found.'});
-    return;
-  }
+  const targetUser = resolved.user;
 
   const ngoProfile = await NgoProfile.findOne({userId: targetUser._id});
   if (!ngoProfile) {
@@ -419,16 +794,12 @@ export async function triggerOfficialNgoVerification(
   res: Response
 ): Promise<void> {
   const {userId} = req.params;
-  if (!mongoose.isValidObjectId(userId)) {
-    res.status(400).json({success: false, error: 'Invalid user ID.'});
+  const resolved = await resolveAdminTargetUser(userId, {expectedRole: 'ngo'});
+  if (!resolved.ok) {
+    res.status(resolved.status).json({success: false, error: resolved.error});
     return;
   }
-
-  const targetUser = await User.findById(userId);
-  if (!targetUser || targetUser.role !== 'ngo') {
-    res.status(404).json({success: false, error: 'NGO applicant not found.'});
-    return;
-  }
+  const targetUser = resolved.user;
 
   const ngoProfile = await NgoProfile.findOne({userId: targetUser._id});
   if (!ngoProfile) {
@@ -586,16 +957,12 @@ export async function approveApplication(
   res: Response
 ): Promise<void> {
   const {userId} = req.params;
-  if (!mongoose.isValidObjectId(userId)) {
-    res.status(400).json({success: false, error: 'Invalid user ID.'});
+  const resolved = await resolveAdminTargetUser(userId);
+  if (!resolved.ok) {
+    res.status(resolved.status).json({success: false, error: resolved.error});
     return;
   }
-
-  const user = await User.findById(userId);
-  if (!user || (user.role !== 'student' && user.role !== 'ngo')) {
-    res.status(404).json({success: false, error: 'Applicant not found.'});
-    return;
-  }
+  const user = resolved.user;
 
   if (user.status === 'approved') {
     res.status(409).json({
@@ -644,24 +1011,63 @@ export async function approveApplication(
   }
 
   const uniquePlatformId =
-    user.uniquePlatformId || (await generateUniquePlatformId(user.role));
+    user.uniquePlatformId ||
+    (await generateUniquePlatformId(user.role === 'ngo' ? 'ngo' : 'student'));
   const temporaryPassword = generateTemporaryPassword(12);
   const tempPasswordHash = await bcrypt.hash(temporaryPassword, 12);
   const tempPasswordExpiresAt = new Date(Date.now() + TEMP_PASSWORD_TTL_MS);
 
+  const now = new Date();
+  const previousState = resolveEffectiveWorkflowState(user, now);
   user.uniquePlatformId = uniquePlatformId;
   user.status = 'approved';
+  user.verificationState = 'verified';
+  user.verificationReviewedAt = now;
+  user.verificationReviewedByAdminId = req.authUser!._id;
+  user.verificationHistory = [
+    ...(user.verificationHistory || []),
+    {
+      fromState: previousState,
+      toState: 'verified' as const,
+      reason: `Application approved and platform ID ${uniquePlatformId} issued.`,
+      actorUserId: req.authUser!._id,
+      actorRole: 'admin' as const,
+      changedAt: now,
+    },
+  ].slice(-50);
   user.tempPasswordHash = tempPasswordHash;
   user.tempPasswordExpiresAt = tempPasswordExpiresAt;
   user.tempPasswordUsed = false;
   user.mustChangePassword = true;
-  user.approvedAt = new Date();
+  user.approvedAt = now;
   user.approvedByAdminId = req.authUser!._id;
   user.rejectionReason = null;
   user.additionalDocsRequestedNote = null;
   user.resubmitTokenHash = null;
   user.resubmitTokenExpiresAt = null;
   await user.save();
+
+  if (user.role === 'student') {
+    await StudentProfile.updateOne(
+      {userId: user._id},
+      {$set: {collegeVerificationStatus: 'verified', collegeVerifiedAt: now}}
+    ).catch(() => undefined);
+  } else {
+    // Signing authority proof stays strictly separate unless explicitly verified by admin.
+    await NgoProfile.updateOne(
+      {userId: user._id},
+      {
+        $set: {
+          registrationVerificationStatus: 'verified',
+          registrationVerifiedAt: now,
+          identityDetailsVerificationStatus: 'verified',
+          identityDetailsVerifiedAt: now,
+          representativeVerificationStatus: 'verified',
+          representativeVerifiedAt: now,
+        },
+      }
+    ).catch(() => undefined);
+  }
 
   const roleLabel =
     user.role === 'student' ? 'Student Volunteer' : 'NGO Organizer';
@@ -721,17 +1127,13 @@ export async function rejectApplication(
   res: Response
 ): Promise<void> {
   const {userId} = req.params;
-  if (!mongoose.isValidObjectId(userId)) {
-    res.status(400).json({success: false, error: 'Invalid user ID.'});
-    return;
-  }
-
   const reason = assertPlainString(req.body?.reason, 'Rejection reason');
-  const user = await User.findById(userId);
-  if (!user || (user.role !== 'student' && user.role !== 'ngo')) {
-    res.status(404).json({success: false, error: 'Applicant not found.'});
+  const resolved = await resolveAdminTargetUser(userId);
+  if (!resolved.ok) {
+    res.status(resolved.status).json({success: false, error: resolved.error});
     return;
   }
+  const user = resolved.user;
 
   let recipientName = user.email;
 
@@ -764,13 +1166,50 @@ export async function rejectApplication(
     if (studentProfile) recipientName = studentProfile.fullName;
   }
 
+  const now = new Date();
+  const previousState = resolveEffectiveWorkflowState(user, now);
   user.status = 'rejected';
+  user.verificationState = 'rejected';
+  user.verificationReviewedAt = now;
+  user.verificationReviewedByAdminId = req.authUser!._id;
+  user.verificationHistory = [
+    ...(user.verificationHistory || []),
+    {
+      fromState: previousState,
+      toState: 'rejected' as const,
+      reason,
+      actorUserId: req.authUser!._id,
+      actorRole: 'admin' as const,
+      changedAt: now,
+    },
+  ].slice(-50);
   user.rejectionReason = reason;
   user.tempPasswordHash = null;
   user.tempPasswordExpiresAt = null;
   user.resubmitTokenHash = null;
   user.resubmitTokenExpiresAt = null;
   await user.save();
+
+  if (user.role === 'student') {
+    await StudentProfile.updateOne(
+      {userId: user._id},
+      {$set: {collegeVerificationStatus: 'rejected', collegeVerifiedAt: null}}
+    ).catch(() => undefined);
+  } else {
+    await NgoProfile.updateOne(
+      {userId: user._id},
+      {
+        $set: {
+          registrationVerificationStatus: 'rejected',
+          registrationVerifiedAt: null,
+          identityDetailsVerificationStatus: 'rejected',
+          identityDetailsVerifiedAt: null,
+          representativeVerificationStatus: 'rejected',
+          representativeVerifiedAt: null,
+        },
+      }
+    ).catch(() => undefined);
+  }
 
   const roleLabel =
     user.role === 'student' ? 'Student Volunteer' : 'NGO Organizer';
@@ -816,20 +1255,16 @@ export async function requestAdditionalDocuments(
   res: Response
 ): Promise<void> {
   const {userId} = req.params;
-  if (!mongoose.isValidObjectId(userId)) {
-    res.status(400).json({success: false, error: 'Invalid user ID.'});
-    return;
-  }
-
   const remarks = assertPlainString(
     req.body?.remarks,
     'Requested document instructions'
   );
-  const user = await User.findById(userId);
-  if (!user || (user.role !== 'student' && user.role !== 'ngo')) {
-    res.status(404).json({success: false, error: 'Applicant not found.'});
+  const resolved = await resolveAdminTargetUser(userId);
+  if (!resolved.ok) {
+    res.status(resolved.status).json({success: false, error: resolved.error});
     return;
   }
+  const user = resolved.user;
 
   if (user.status === 'approved') {
     res.status(400).json({
@@ -872,11 +1307,45 @@ export async function requestAdditionalDocuments(
   const rawResubmitToken = generateOpaqueToken();
   const expiresAt = new Date(Date.now() + RESUBMIT_TOKEN_TTL_MS);
 
+  const now = new Date();
+  const previousState = resolveEffectiveWorkflowState(user, now);
   user.status = 'more_docs_needed';
+  user.verificationState = 're_verification_required';
+  user.verificationReviewedAt = now;
+  user.verificationReviewedByAdminId = req.authUser!._id;
+  user.verificationHistory = [
+    ...(user.verificationHistory || []),
+    {
+      fromState: previousState,
+      toState: 're_verification_required' as const,
+      reason: remarks,
+      actorUserId: req.authUser!._id,
+      actorRole: 'admin' as const,
+      changedAt: now,
+    },
+  ].slice(-50);
   user.additionalDocsRequestedNote = remarks;
   user.resubmitTokenHash = hashOpaqueToken(rawResubmitToken);
   user.resubmitTokenExpiresAt = expiresAt;
   await user.save();
+
+  if (user.role === 'student') {
+    await StudentProfile.updateOne(
+      {userId: user._id},
+      {$set: {collegeVerificationStatus: 're_verification_required'}}
+    ).catch(() => undefined);
+  } else {
+    await NgoProfile.updateOne(
+      {userId: user._id},
+      {
+        $set: {
+          registrationVerificationStatus: 're_verification_required',
+          identityDetailsVerificationStatus: 're_verification_required',
+          representativeVerificationStatus: 're_verification_required',
+        },
+      }
+    ).catch(() => undefined);
+  }
 
   const resubmitUrl = `${env.appUrl}?resubmitToken=${encodeURIComponent(
     rawResubmitToken
@@ -929,16 +1398,12 @@ export async function reissueTempPassword(
   res: Response
 ): Promise<void> {
   const {userId} = req.params;
-  if (!mongoose.isValidObjectId(userId)) {
-    res.status(400).json({success: false, error: 'Invalid user ID.'});
+  const resolved = await resolveAdminTargetUser(userId);
+  if (!resolved.ok) {
+    res.status(resolved.status).json({success: false, error: resolved.error});
     return;
   }
-
-  const user = await User.findById(userId);
-  if (!user || (user.role !== 'student' && user.role !== 'ngo')) {
-    res.status(404).json({success: false, error: 'User not found.'});
-    return;
-  }
+  const user = resolved.user;
 
   if (user.status !== 'approved') {
     res.status(400).json({
@@ -1172,16 +1637,12 @@ export async function updateNgoSignatoryAuthorization(
   res: Response
 ): Promise<void> {
   const {userId} = req.params;
-  if (!mongoose.isValidObjectId(userId)) {
-    res.status(400).json({success: false, error: 'Invalid user ID.'});
+  const resolved = await resolveAdminTargetUser(userId, {expectedRole: 'ngo'});
+  if (!resolved.ok) {
+    res.status(resolved.status).json({success: false, error: resolved.error});
     return;
   }
-
-  const user = await User.findById(userId);
-  if (!user || user.role !== 'ngo') {
-    res.status(404).json({success: false, error: 'NGO account not found.'});
-    return;
-  }
+  const user = resolved.user;
 
   const ngoProfile = await NgoProfile.findOne({userId: user._id});
   if (!ngoProfile) {

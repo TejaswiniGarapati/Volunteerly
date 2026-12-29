@@ -21,6 +21,8 @@ export type NotificationType =
   | 'shortage'
   | 'nearby'
   | 'feedback'
+  | 'impact_report'
+  | 'compliance'
   | 'urgent';
 
 export interface INotification extends Document {
@@ -78,6 +80,8 @@ const notificationSchema = new Schema<INotification>(
         'shortage',
         'nearby',
         'feedback',
+        'impact_report',
+        'compliance',
         'urgent',
       ],
       required: true,

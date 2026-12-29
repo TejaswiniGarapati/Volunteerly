@@ -16,6 +16,10 @@ import {
   revealGmailRefreshTokenOnce,
   startGmailOAuthSetup,
 } from '../controllers/gmailOAuthController.ts';
+import {
+  getMyComplianceStatus,
+  submitComplianceUpdate,
+} from '../controllers/complianceController.ts';
 import {asyncHandler} from '../middleware/asyncHandler.ts';
 import {
   requireAuthAllowPasswordChange,
@@ -49,7 +53,11 @@ authRouter.post(
   '/register/student',
   registerStudentLimiter,
   requireDatabaseReady,
-  uploadVerificationDocs.array('documents', 5),
+  uploadVerificationDocs.fields([
+    {name: 'academicProof', maxCount: 2},
+    {name: 'identityProof', maxCount: 1},
+    {name: 'documents', maxCount: 5},
+  ]),
   asyncHandler(registerStudent)
 );
 
@@ -57,7 +65,12 @@ authRouter.post(
   '/register/ngo',
   registerNgoLimiter,
   requireDatabaseReady,
-  uploadVerificationDocs.array('documents', 5),
+  uploadVerificationDocs.fields([
+    {name: 'registrationProof', maxCount: 2},
+    {name: 'identityProof', maxCount: 1},
+    {name: 'signingAuthorityProof', maxCount: 1},
+    {name: 'documents', maxCount: 5},
+  ]),
   asyncHandler(registerNgo)
 );
 
@@ -76,6 +89,18 @@ authRouter.post(
   asyncHandler(changePassword)
 );
 authRouter.get('/me', requireAuthAllowPasswordChange, asyncHandler(getMe));
+authRouter.get('/compliance', requireAuthAllowPasswordChange, asyncHandler(getMyComplianceStatus));
+authRouter.post(
+  '/compliance/submit',
+  requireAuthAllowPasswordChange,
+  uploadVerificationDocs.fields([
+    {name: 'academicProof', maxCount: 2},
+    {name: 'registrationProof', maxCount: 2},
+    {name: 'identityProof', maxCount: 1},
+    {name: 'signingAuthorityProof', maxCount: 1},
+  ]),
+  asyncHandler(submitComplianceUpdate)
+);
 authRouter.post('/logout', logout);
 
 // Temporary, secret-protected Gmail API OAuth setup flow for cloud (Render) authorization

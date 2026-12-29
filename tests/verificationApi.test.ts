@@ -104,6 +104,10 @@ function buildNgoFormData(overrides: Record<string, string> = {}): FormData {
     missionStatement:
       'Delivering community literacy, youth volunteering, and public health outreach across underserved districts.',
     docType: 'registration_certificate',
+    identityDocType: 'masked_aadhaar',
+    identityConsent: 'true',
+    maskedAadhaarConfirmed: 'true',
+    maskedLast4: '5678',
     ...overrides,
   };
   for (const [k, v] of Object.entries(base)) {
@@ -111,7 +115,9 @@ function buildNgoFormData(overrides: Record<string, string> = {}): FormData {
       fd.append(k, v);
     }
   }
-  fd.append('documents', createFakePdfBlob(), 'registration_certificate.pdf');
+  fd.append('registrationProof', createFakePdfBlob(), 'registration_certificate.pdf');
+  fd.append('identityProof', createFakePdfBlob(), 'rep_masked_aadhaar.pdf');
+  fd.append('signingAuthorityProof', createFakePdfBlob(), 'signing_authority.pdf');
   return fd;
 }
 
