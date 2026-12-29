@@ -38,8 +38,13 @@ import {
   acknowledgeStudentEventSafety,
   getStudentEventRecruitmentInfo,
 } from '../controllers/recruitmentController.ts';
+import {
+  streamStudentTaskProofImage,
+  submitStudentTaskProof,
+} from '../controllers/taskProofController.ts';
 import {asyncHandler} from '../middleware/asyncHandler.ts';
 import {requireAuth, requireRole} from '../middleware/auth.ts';
+import {uploadTaskProofImages} from '../middleware/upload.ts';
 import {
   createMyEffectivenessDispute,
   getMyEffectivenessProfile,
@@ -102,6 +107,15 @@ studentRouter.post(
 
 studentRouter.get('/tasks', asyncHandler(listStudentTasks));
 studentRouter.patch('/tasks/:taskId/status', asyncHandler(updateStudentTaskStatus));
+studentRouter.post(
+  '/tasks/:taskId/proof-submissions',
+  uploadTaskProofImages.array('images', 10),
+  asyncHandler(submitStudentTaskProof)
+);
+studentRouter.get(
+  '/tasks/:taskId/proof-images/:imageId',
+  asyncHandler(streamStudentTaskProofImage)
+);
 
 studentRouter.get('/attendance', asyncHandler(listStudentAttendance));
 studentRouter.get('/credits', asyncHandler(getStudentCredits));

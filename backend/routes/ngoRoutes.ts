@@ -33,6 +33,10 @@ import {
   verifyNgoAttendance,
 } from '../controllers/eventController.ts';
 import {
+  reviewNgoTaskProof,
+  streamNgoTaskProofImage,
+} from '../controllers/taskProofController.ts';
+import {
   adjustNgoEventCapacity,
   extendNgoEventDeadline,
   getNgoEventShortage,
@@ -136,6 +140,14 @@ ngoRouter.post(
 ngoRouter.get('/events/:eventId/tasks', asyncHandler(listNgoEventTasks));
 ngoRouter.patch('/tasks/:taskId', asyncHandler(updateNgoTask));
 ngoRouter.delete('/tasks/:taskId', asyncHandler(deleteNgoTask));
+ngoRouter.patch(
+  '/tasks/:taskId/proof-submissions/:submissionId/review',
+  asyncHandler(reviewNgoTaskProof)
+);
+ngoRouter.get(
+  '/tasks/:taskId/proof-images/:imageId',
+  asyncHandler(streamNgoTaskProofImage)
+);
 ngoRouter.get(
   '/events/:eventId/automation-summary',
   asyncHandler(getNgoEventAutomationSummaryController)

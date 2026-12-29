@@ -53,6 +53,10 @@ import {
 } from '../utils/recruitmentTimeline.ts';
 import {roundCredits} from '../utils/creditCalculator.ts';
 import {
+  parseAndValidateTaskProofConfig,
+  serializeTaskForClient,
+} from '../utils/taskProofSerializer.ts';
+import {
   TIMING_SLOTS,
   deriveEventTimingSlot,
   normalizeStringList,
@@ -2258,6 +2262,15 @@ export async function createNgoEventTask(
     return;
   }
 
+  let proofConfig;
+  try {
+    proofConfig = parseAndValidateTaskProofConfig(body.proofConfig);
+  } catch (err) {
+    const e = err as Error & {statusCode?: number};
+    res.status(e.statusCode || 400).json({success: false, error: e.message});
+    return;
+  }
+
   const task = await Task.create({
     eventId: event._id,
     ngoUserId: ngoUser._id,
@@ -2267,6 +2280,8 @@ export async function createNgoEventTask(
     priority,
     status: 'assigned',
     dueDate,
+    proofConfig,
+    proofStatus: proofConfig.required ? 'awaiting_submission' : 'not_required',
   });
 
   await AuditLog.create({
@@ -2279,16 +2294,26 @@ export async function createNgoEventTask(
       eventId: String(event._id),
       title: task.title,
       priority: task.priority,
+      proofRequired: proofConfig.required,
+      minProofImages: proofConfig.required ? proofConfig.minImages : 0,
+      maxProofImages: proofConfig.required ? proofConfig.maxImages : 0,
     },
     ipAddress: req.ip || '',
   });
 
+  const taskDeepLink = `/dashboard?tab=tasks&eventId=${encodeURIComponent(String(event._id))}&taskId=${encodeURIComponent(String(task._id))}`;
+  const proofHint = proofConfig.required
+    ? ` Image proof required (${proofConfig.minImages}-${proofConfig.maxImages} image${proofConfig.maxImages === 1 ? '' : 's'}).`
+    : '';
+
   const taskNotif = await Notification.create({
     recipientUserId: assignedToStudentId,
     title: `New Task Assigned (${event.title})`,
-    message: `You were assigned '${task.title}' (${task.priority} priority) for '${event.title}'.`,
+    message: `You were assigned '${task.title}' (${task.priority} priority) for '${event.title}'.${proofHint}`,
     type: 'task',
     relatedEntityId: String(task._id),
+    eventId: event._id,
+    deepLink: taskDeepLink,
   });
 
   await enqueueEmailForExistingNotification({
@@ -2299,16 +2324,16 @@ export async function createNgoEventTask(
     priority: 'normal',
     eventId: event._id,
     title: `New Task Assigned (${event.title})`,
-    message: `You were assigned '${task.title}' (${task.priority} priority) for '${event.title}'.`,
+    message: `You were assigned '${task.title}' (${task.priority} priority) for '${event.title}'.${proofHint}`,
     dedupeKey: `task:assigned:${String(task._id)}`,
-    deepLink: '/dashboard?tab=tasks',
+    deepLink: taskDeepLink,
     badgeText: 'Task Allocation',
   });
 
   res.status(201).json({
     success: true,
     message: 'Task created and assigned to approved volunteer.',
-    task,
+    task: serializeTaskForClient(task, 'ngo'),
   });
 }
 
@@ -2347,18 +2372,38 @@ export async function listNgoEventTasks(
   ]);
 
   const studentIds = [...new Set(tasks.map((t) => String(t.assignedToStudentId)))];
-  const profiles =
+  const [profiles, users] =
     studentIds.length > 0
-      ? await StudentProfile.find({userId: {$in: studentIds}})
-          .select('userId fullName institution department')
-          .lean()
-      : [];
+      ? await Promise.all([
+          StudentProfile.find({userId: {$in: studentIds}})
+            .select('userId fullName institution department')
+            .lean(),
+          User.find({_id: {$in: studentIds}})
+            .select('_id uniquePlatformId')
+            .lean(),
+        ])
+      : [[], []];
   const profileMap = new Map(profiles.map((p) => [String(p.userId), p]));
+  const platformIdMap = new Map(
+    users.map((u) => [String(u._id), u.uniquePlatformId || null])
+  );
 
-  const items = tasks.map((task) => ({
-    ...task,
-    assignee: profileMap.get(String(task.assignedToStudentId)) || null,
-  }));
+  const items = tasks.map((task) => {
+    const profile = profileMap.get(String(task.assignedToStudentId));
+    return {
+      ...serializeTaskForClient(
+        task as unknown as Record<string, unknown> & {_id: unknown},
+        'ngo'
+      ),
+      assignee: profile
+        ? {
+            ...profile,
+            uniquePlatformId:
+              platformIdMap.get(String(task.assignedToStudentId)) || null,
+          }
+        : null,
+    };
+  });
 
   res.status(200).json({
     success: true,
@@ -2443,12 +2488,58 @@ export async function updateNgoTask(
     }
     task.priority = priority;
   }
+  if ('proofConfig' in body) {
+    let nextProofConfig;
+    try {
+      nextProofConfig = parseAndValidateTaskProofConfig(body.proofConfig);
+    } catch (err) {
+      const e = err as Error & {statusCode?: number};
+      res.status(e.statusCode || 400).json({success: false, error: e.message});
+      return;
+    }
+    const hasSubmissions =
+      Array.isArray(task.proofSubmissions) && task.proofSubmissions.length > 0;
+    if (hasSubmissions && !nextProofConfig.required) {
+      res.status(400).json({
+        success: false,
+        error:
+          'Cannot disable image proof requirement after proof submissions have already been recorded.',
+      });
+      return;
+    }
+    if (task.proofStatus === 'approved' && nextProofConfig.required) {
+      res.status(400).json({
+        success: false,
+        error: 'Cannot modify image proof rules after task completion is already approved.',
+      });
+      return;
+    }
+    task.proofConfig = nextProofConfig;
+    if (!hasSubmissions) {
+      task.proofStatus = nextProofConfig.required
+        ? 'awaiting_submission'
+        : 'not_required';
+    }
+  }
   if ('status' in body) {
     const status = assertPlainString(body.status, 'Task status') as TaskStatus;
     if (!ALLOWED_TASK_STATUSES.has(status)) {
       res.status(400).json({
         success: false,
         error: 'Task status must be assigned, in_progress, or completed.',
+      });
+      return;
+    }
+    if (
+      task.proofConfig?.required &&
+      status === 'completed' &&
+      task.proofStatus !== 'approved'
+    ) {
+      res.status(400).json({
+        success: false,
+        code: 'PROOF_APPROVAL_REQUIRED',
+        error:
+          'This task requires image proof. Review and approve a submitted proof entry before marking it completed.',
       });
       return;
     }
@@ -2480,12 +2571,15 @@ export async function updateNgoTask(
   });
 
   if (reassigned) {
+    const reassignDeepLink = `/dashboard?tab=tasks&eventId=${encodeURIComponent(String(task.eventId))}&taskId=${encodeURIComponent(String(task._id))}`;
     const reassignNotif = await Notification.create({
       recipientUserId: task.assignedToStudentId,
       title: 'Task Assigned to You',
       message: `You were assigned task '${task.title}'.`,
       type: 'task',
       relatedEntityId: String(task._id),
+      eventId: task.eventId,
+      deepLink: reassignDeepLink,
     });
 
     await enqueueEmailForExistingNotification({
@@ -2498,7 +2592,7 @@ export async function updateNgoTask(
       title: 'Task Assigned to You',
       message: `You were assigned task '${task.title}'.`,
       dedupeKey: `task:reassigned:${String(task._id)}:${String(task.assignedToStudentId)}`,
-      deepLink: '/dashboard?tab=tasks',
+      deepLink: reassignDeepLink,
       badgeText: 'Task Allocation',
     });
   }
@@ -2506,7 +2600,7 @@ export async function updateNgoTask(
   res.status(200).json({
     success: true,
     message: 'Task updated successfully.',
-    task,
+    task: serializeTaskForClient(task, 'ngo'),
   });
 }
 

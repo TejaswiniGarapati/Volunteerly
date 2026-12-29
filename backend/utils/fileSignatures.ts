@@ -107,3 +107,108 @@ export function validateVerificationDocumentFiles(
 ): ValidatedDocumentFileResult[] {
   return files.map((file) => validateVerificationDocumentFile(file));
 }
+
+export type VerifiedTaskProofImageKind = 'jpeg' | 'png' | 'webp';
+
+export interface ValidatedTaskProofImageResult {
+  kind: VerifiedTaskProofImageKind;
+  canonicalMimeType: string;
+}
+
+const PROOF_IMAGE_EXTENSIONS: Record<VerifiedTaskProofImageKind, Set<string>> = {
+  jpeg: new Set(['.jpg', '.jpeg']),
+  png: new Set(['.png']),
+  webp: new Set(['.webp']),
+};
+
+const PROOF_IMAGE_MIMES: Record<VerifiedTaskProofImageKind, Set<string>> = {
+  jpeg: new Set(['image/jpeg', 'image/jpg', 'image/pjpeg']),
+  png: new Set(['image/png', 'image/x-png']),
+  webp: new Set(['image/webp']),
+};
+
+const PROOF_IMAGE_CANONICAL_MIME: Record<VerifiedTaskProofImageKind, string> = {
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+};
+
+const DEFAULT_MAX_PROOF_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
+
+/**
+ * Validates a task proof image using real magic bytes (JPG, JPEG, PNG, WebP),
+ * file extension consistency, declared MIME type, and file size cap.
+ */
+export function validateTaskProofImageFile(
+  file: Pick<Express.Multer.File, 'buffer' | 'originalname' | 'mimetype' | 'size'>,
+  maxBytes = DEFAULT_MAX_PROOF_IMAGE_BYTES
+): ValidatedTaskProofImageResult {
+  const safeName = path.basename(file.originalname || 'proof-image');
+  if (!file.buffer || file.buffer.length === 0) {
+    throw createBadUploadError(
+      `Uploaded image '${safeName}' is empty and was rejected.`
+    );
+  }
+  const actualSize = file.buffer.length;
+  if (actualSize > maxBytes) {
+    const maxMb = (maxBytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, '');
+    throw createBadUploadError(
+      `Image '${safeName}' exceeds the maximum allowed size of ${maxMb} MB.`
+    );
+  }
+
+  const magic = detectTaskProofImageSignature(file.buffer);
+  if (!magic) {
+    throw createBadUploadError(
+      `Image '${safeName}' failed file signature verification. Only real JPG, JPEG, PNG, and WebP images are accepted.`
+    );
+  }
+
+  const ext = path.extname(safeName).toLowerCase();
+  if (!ext || !PROOF_IMAGE_EXTENSIONS[magic].has(ext)) {
+    throw createBadUploadError(
+      `Image '${safeName}' content (${magic.toUpperCase()}) does not match its file extension (${ext || 'none'}).`
+    );
+  }
+
+  const mime = (file.mimetype || '').toLowerCase().split(';')[0].trim();
+  if (!mime || !PROOF_IMAGE_MIMES[magic].has(mime)) {
+    throw createBadUploadError(
+      `Image '${safeName}' content (${magic.toUpperCase()}) does not match its declared MIME type (${file.mimetype || 'unknown'}).`
+    );
+  }
+
+  return {
+    kind: magic,
+    canonicalMimeType: PROOF_IMAGE_CANONICAL_MIME[magic],
+  };
+}
+
+export function detectTaskProofImageSignature(
+  buffer: Buffer | undefined | null
+): VerifiedTaskProofImageKind | null {
+  if (!buffer || !Buffer.isBuffer(buffer) || buffer.length < 12) {
+    return null;
+  }
+  if (startsWithBytes(buffer, JPEG_MAGIC)) {
+    return 'jpeg';
+  }
+  if (startsWithBytes(buffer, PNG_MAGIC)) {
+    return 'png';
+  }
+  if (
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'webp';
+  }
+  return null;
+}
+
+export function validateTaskProofImageFiles(
+  files: Array<Pick<Express.Multer.File, 'buffer' | 'originalname' | 'mimetype' | 'size'>>,
+  maxBytes = DEFAULT_MAX_PROOF_IMAGE_BYTES
+): ValidatedTaskProofImageResult[] {
+  return files.map((file) => validateTaskProofImageFile(file, maxBytes));
+}
+

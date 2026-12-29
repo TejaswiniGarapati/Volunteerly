@@ -1046,6 +1046,101 @@ export interface StudentRegistrationItemDto {
   netCreditsEarned: number;
 }
 
+export type TaskProofStatus =
+  | 'not_required'
+  | 'awaiting_submission'
+  | 'pending_review'
+  | 'changes_requested'
+  | 'rejected'
+  | 'approved';
+
+export type TaskProofSubmissionStatus =
+  | 'pending_review'
+  | 'changes_requested'
+  | 'rejected'
+  | 'approved';
+
+export interface TaskProofConfigDto {
+  required: boolean;
+  instructions: string;
+  minImages: number;
+  maxImages: number;
+  maxFileSizeBytes: number;
+}
+
+export interface TaskProofImageDto {
+  _id: string;
+  format: string;
+  bytes: number;
+  originalName: string;
+  mimeType: string;
+  uploadedAt: string;
+  previewUrl: string;
+}
+
+export interface TaskProofSubmissionDto {
+  _id: string;
+  submissionNumber: number;
+  submittedByStudentId: string;
+  submittedAt: string;
+  note: string;
+  status: TaskProofSubmissionStatus;
+  reviewNote: string;
+  reviewedByUserId: string | null;
+  reviewedByRole: 'ngo' | 'admin' | null;
+  reviewedAt: string | null;
+  images: TaskProofImageDto[];
+}
+
+export interface AdminTaskProofAuditItemDto {
+  _id: string;
+  action: string;
+  actorRole: string;
+  details: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface AdminTaskProofItemDto {
+  _id: string;
+  eventId: string;
+  ngoUserId: string;
+  assignedToStudentId: string;
+  title: string;
+  description: string;
+  priority: TaskPriority;
+  status: TaskStatus;
+  dueDate?: string | null;
+  completedAt?: string | null;
+  proofConfig?: TaskProofConfigDto;
+  proofStatus?: TaskProofStatus;
+  proofSubmissions?: TaskProofSubmissionDto[];
+  latestSubmissionId?: string | null;
+  approvedSubmissionId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  event: {
+    _id: string;
+    title: string;
+    status: EventStatus;
+    startDate: string;
+    endDate: string;
+  } | null;
+  student: {
+    userId: string;
+    fullName: string;
+    institution: string;
+    uniquePlatformId: string | null;
+    email: string;
+  };
+  ngo: {
+    userId: string;
+    organizationName: string;
+    uniquePlatformId: string | null;
+    email: string;
+  };
+  auditTrail: AdminTaskProofAuditItemDto[];
+}
+
 export interface StudentTaskItemDto {
   _id: string;
   eventId: string;
@@ -1058,6 +1153,11 @@ export interface StudentTaskItemDto {
   dueDate?: string | null;
   completedAt?: string | null;
   completionNote?: string;
+  proofConfig?: TaskProofConfigDto;
+  proofStatus?: TaskProofStatus;
+  proofSubmissions?: TaskProofSubmissionDto[];
+  latestSubmissionId?: string | null;
+  approvedSubmissionId?: string | null;
   createdAt: string;
   event: {
     _id: string;
@@ -1180,12 +1280,18 @@ export interface NgoTaskItemDto {
   dueDate?: string | null;
   completedAt?: string | null;
   completionNote?: string;
+  proofConfig?: TaskProofConfigDto;
+  proofStatus?: TaskProofStatus;
+  proofSubmissions?: TaskProofSubmissionDto[];
+  latestSubmissionId?: string | null;
+  approvedSubmissionId?: string | null;
   createdAt: string;
   assignee: {
     userId: string;
     fullName: string;
     institution: string;
     department: string;
+    uniquePlatformId?: string | null;
   } | null;
 }
 
@@ -1704,6 +1810,7 @@ export async function createNgoEventTaskApi(
     description?: string;
     priority: TaskPriority;
     dueDate?: string | null;
+    proofConfig?: Partial<TaskProofConfigDto>;
   }
 ): Promise<{success: boolean; message: string; task: NgoTaskItemDto}> {
   const res = await apiFetch(
@@ -1731,6 +1838,7 @@ export async function updateNgoTaskApi(
     priority?: TaskPriority;
     status?: TaskStatus;
     dueDate?: string | null;
+    proofConfig?: Partial<TaskProofConfigDto>;
   }
 ): Promise<{success: boolean; message: string; task: NgoTaskItemDto}> {
   const res = await apiFetch(`/api/ngo/tasks/${encodeURIComponent(taskId)}`, {
@@ -1742,6 +1850,164 @@ export async function updateNgoTaskApi(
     },
     body: JSON.stringify(payload),
   });
+  return parseApiResponse(res);
+}
+
+export function submitStudentTaskProofWithProgressApi(
+  token: string | null,
+  taskId: string,
+  files: File[],
+  note: string,
+  onProgress?: (percent: number) => void
+): Promise<{
+  success: boolean;
+  message: string;
+  submissionId: string;
+  task: StudentTaskItemDto;
+}> {
+  return new Promise((resolve, reject) => {
+    const url = buildApiUrl(
+      `/api/student/tasks/${encodeURIComponent(taskId)}/proof-submissions`
+    );
+    const formData = new FormData();
+    if (note.trim()) {
+      formData.append('note', note.trim());
+    }
+    for (const file of files) {
+      formData.append('images', file);
+    }
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url, true);
+    xhr.withCredentials = true;
+    if (token) {
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    }
+
+    xhr.upload.onprogress = (evt) => {
+      if (evt.lengthComputable && onProgress) {
+        onProgress(Math.min(100, Math.round((evt.loaded / evt.total) * 100)));
+      }
+    };
+
+    xhr.onload = () => {
+      try {
+        const payload = JSON.parse(xhr.responseText || '{}');
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(payload);
+        } else {
+          reject(
+            new Error(payload?.error || `Upload failed with HTTP ${xhr.status}.`)
+          );
+        }
+      } catch {
+        reject(new Error(`Upload failed with HTTP ${xhr.status}.`));
+      }
+    };
+
+    xhr.onerror = () => {
+      reject(new Error('Network error while uploading proof images. Please try again.'));
+    };
+
+    xhr.send(formData);
+  });
+}
+
+export async function reviewNgoTaskProofApi(
+  token: string | null,
+  taskId: string,
+  submissionId: string,
+  payload: {
+    action: 'approve' | 'request_resubmission' | 'reject';
+    reviewNote?: string;
+  }
+): Promise<{success: boolean; message: string; task: NgoTaskItemDto}> {
+  const res = await apiFetch(
+    `/api/ngo/tasks/${encodeURIComponent(taskId)}/proof-submissions/${encodeURIComponent(submissionId)}/review`,
+    {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders(token),
+      },
+      body: JSON.stringify(payload),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function fetchAuthorizedTaskProofImageBlobUrl(
+  token: string | null,
+  previewUrl: string
+): Promise<string> {
+  const res = await apiFetch(previewUrl, {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  if (!res.ok) {
+    let message = `Unable to load image (HTTP ${res.status}).`;
+    try {
+      const json = (await res.json()) as {error?: string};
+      if (json?.error) message = json.error;
+    } catch {
+      // Ignore non-JSON error
+    }
+    throw new Error(message);
+  }
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
+}
+
+export async function fetchAdminTaskProofsApi(
+  token: string | null,
+  query: {
+    proofStatus?: string;
+    eventId?: string;
+    taskId?: string;
+    search?: string;
+    page?: number;
+    limit?: number;
+  } = {}
+): Promise<{
+  success: boolean;
+  tasks: AdminTaskProofItemDto[];
+  pagination: PaginationDto;
+}> {
+  const params = new URLSearchParams();
+  if (query.proofStatus) params.set('proofStatus', query.proofStatus);
+  if (query.eventId) params.set('eventId', query.eventId);
+  if (query.taskId) params.set('taskId', query.taskId);
+  if (query.search) params.set('search', query.search);
+  if (query.page) params.set('page', String(query.page));
+  if (query.limit) params.set('limit', String(query.limit));
+  const qs = params.toString();
+  const res = await apiFetch(`/api/admin/tasks/proofs${qs ? `?${qs}` : ''}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function recordAdminTaskProofNoteApi(
+  token: string | null,
+  taskId: string,
+  payload: {note: string; notifyParties?: boolean}
+): Promise<{success: boolean; message: string; deepLink: string}> {
+  const res = await apiFetch(
+    `/api/admin/tasks/${encodeURIComponent(taskId)}/proof-oversight-note`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders(token),
+      },
+      body: JSON.stringify(payload),
+    }
+  );
   return parseApiResponse(res);
 }
 

@@ -166,3 +166,28 @@ export const uploadProfileImage = multer({
   },
 });
 
+export const MAX_TASK_PROOF_IMAGE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
+export const MAX_TASK_PROOF_IMAGES_PER_REQUEST = 10;
+
+export const uploadTaskProofImages = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: MAX_TASK_PROOF_IMAGE_SIZE_BYTES,
+    files: MAX_TASK_PROOF_IMAGES_PER_REQUEST,
+  },
+  fileFilter: (_req, file, cb) => {
+    const mime = (file.mimetype || '').toLowerCase().split(';')[0].trim();
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const validMime = PROFILE_IMAGE_ALLOWED_MIME_TYPES.has(mime);
+    const validExt = PROFILE_IMAGE_ALLOWED_EXTENSIONS.has(ext);
+    if (!validMime || !validExt) {
+      const err = new Error(
+        `Unsupported proof image format (${file.mimetype || ext || 'unknown'}). Upload JPG, JPEG, PNG, or WebP images (max 5 MB each).`
+      ) as Error & {statusCode?: number};
+      err.statusCode = 400;
+      cb(err);
+      return;
+    }
+    cb(null, true);
+  },
+});

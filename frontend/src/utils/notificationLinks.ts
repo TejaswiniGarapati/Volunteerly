@@ -5,6 +5,7 @@ export interface NotificationLinkInput {
   deepLink?: string | null;
   eventId?: string | null;
   relatedEntityId?: string | null;
+  metadata?: Record<string, unknown> | null;
 }
 
 const VALID_STUDENT_TABS = new Set([
@@ -89,6 +90,11 @@ export function resolveNotificationDeepLink(
   const type = String(item.type || '').toLowerCase();
   const eventId = item.eventId || undefined;
   const entityId = item.relatedEntityId || undefined;
+  const metaTaskId =
+    typeof item.metadata?.taskId === 'string' && item.metadata.taskId.trim()
+      ? item.metadata.taskId.trim()
+      : undefined;
+  const taskId = type === 'task' ? metaTaskId || entityId : undefined;
 
   if (effectiveRole === 'admin') {
     switch (type) {
@@ -109,6 +115,7 @@ export function resolveNotificationDeepLink(
       case 'reminder':
         return buildQueryLink('automation', {eventId});
       case 'task':
+        return buildQueryLink('verifications', {eventId, taskId});
       case 'attendance':
       case 'credit':
       case 'certificate':
@@ -128,6 +135,8 @@ export function resolveNotificationDeepLink(
         return buildQueryLink('analytics', {eventId, reportId: entityId});
       case 'feedback':
         return buildQueryLink('analytics', {eventId, feedbackId: entityId});
+      case 'task':
+        return buildQueryLink('events', {eventId, taskId});
       case 'event':
       case 'event_update':
       case 'waitlist':
@@ -135,7 +144,6 @@ export function resolveNotificationDeepLink(
       case 'shortage':
       case 'safety':
       case 'urgent':
-      case 'task':
       case 'attendance':
       case 'credit':
       case 'certificate':
@@ -165,7 +173,7 @@ export function resolveNotificationDeepLink(
     case 'urgent':
       return buildQueryLink('registrations', {eventId});
     case 'task':
-      return buildQueryLink('tasks', {eventId});
+      return buildQueryLink('tasks', {eventId, taskId});
     case 'attendance':
       return buildQueryLink('attendance', {eventId});
     case 'credit':

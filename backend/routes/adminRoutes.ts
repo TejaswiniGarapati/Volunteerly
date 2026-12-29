@@ -51,6 +51,11 @@ import {
   adminLookupVerificationUsers,
   adminUpdateVerificationWorkflowState,
 } from '../controllers/enhancementController.ts';
+import {
+  listAdminTaskProofs,
+  recordAdminTaskProofNote,
+  streamAdminTaskProofImage,
+} from '../controllers/taskProofController.ts';
 import {getAdminHealthDiagnostics} from '../controllers/healthController.ts';
 import {
   getMcaDatasetImportDetail,
@@ -229,6 +234,16 @@ export function createAdminRouter(options?: {
   adminRouter.get(
     '/ngos/:userId/reliability',
     asyncHandler(adminGetNgoReliability)
+  );
+  adminRouter.get('/tasks/proofs', asyncHandler(listAdminTaskProofs));
+  adminRouter.get(
+    '/tasks/:taskId/proof-images/:imageId',
+    asyncHandler(streamAdminTaskProofImage)
+  );
+  adminRouter.post(
+    '/tasks/:taskId/proof-oversight-note',
+    adminNotificationActionLimiter,
+    asyncHandler(recordAdminTaskProofNote)
   );
 
   return adminRouter;

@@ -9,6 +9,7 @@ import {AdminEngagementMonitoringPanel} from './AdminEngagementMonitoringPanel';
 import {AdminRecruitmentOversightPanel} from './RecruitmentSafetyPanels';
 import {AdminAutomationPanel} from './AdminAutomationPanel';
 import {AdminExceptionQueuePanel} from './AdminExceptionQueuePanel';
+import {AdminTaskProofOversightPanel} from './TaskProofComponents';
 import {McaDatasetImportPanel} from './McaDatasetImportPanel';
 import {VerificationBadges} from './VerificationBadges';
 import {useAutoRefresh} from '../hooks/useAutoRefresh';
@@ -135,6 +136,7 @@ export interface AdminDeepLinkTarget {
   feedbackId?: string;
   userId?: string;
   logId?: string;
+  taskId?: string;
   seq: number;
 }
 
@@ -304,8 +306,9 @@ export function AdminVerificationDashboard({
     if (deepLinkTarget.userId) {
       setExceptionTargetUserId(deepLinkTarget.userId);
     }
-    const targetId =
-      deepLinkTarget.tab === 'analytics'
+    const targetId = deepLinkTarget.taskId
+      ? 'admin-section-task-proofs'
+      : deepLinkTarget.tab === 'analytics'
         ? 'admin-section-analytics'
         : deepLinkTarget.tab === 'recruitment'
           ? 'admin-section-recruitment'
@@ -2254,6 +2257,12 @@ export function AdminVerificationDashboard({
       <div id="admin-section-automation">
         <AdminAutomationPanel token={token} />
       </div>
+
+      {/* Admin-only Task Image Proof Oversight & Dispute Inspection */}
+      <AdminTaskProofOversightPanel
+        token={token}
+        focusTaskId={deepLinkTarget?.taskId}
+      />
 
       {/* Admin-only Unified Exception Queue & Verification Workflow Controls */}
       <div id="admin-section-exceptions">

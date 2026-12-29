@@ -28,6 +28,10 @@ import {NgoCertificateManagement} from './NgoCertificateManagement';
 import {NgoEngagementPanel} from './NgoEngagementPanel';
 import {NgoRecruitmentSafetyPanel} from './RecruitmentSafetyPanels';
 import {NgoAutomationSummaryCard} from './NgoAutomationSummaryCard';
+import {
+  NgoTaskProofReviewPanel,
+  TaskProofStatusBadge,
+} from './TaskProofComponents';
 import {NgoProfileEnhancements, NgoReliabilityCard} from './NgoEnhancementsPanel';
 import {NotificationCenterPanel} from './NotificationCenterPanel';
 import {
@@ -205,6 +209,7 @@ export function NgoPortal({
     feedbackId?: string;
     userId?: string;
     logId?: string;
+    taskId?: string;
     seq: number;
   } | null;
 } = {}) {
@@ -305,6 +310,11 @@ export function NgoPortal({
   const [taskDesc, setTaskDesc] = useState('');
   const [taskPriority, setTaskPriority] = useState<TaskPriority>('medium');
   const [taskDueDate, setTaskDueDate] = useState('');
+  const [taskProofRequired, setTaskProofRequired] = useState(false);
+  const [taskProofInstructions, setTaskProofInstructions] = useState('');
+  const [taskProofMinImages, setTaskProofMinImages] = useState(1);
+  const [taskProofMaxImages, setTaskProofMaxImages] = useState(3);
+  const [highlightTaskId, setHighlightTaskId] = useState<string | null>(null);
   const [creatingTask, setCreatingTask] = useState(false);
   const [taskEditTarget, setTaskEditTarget] = useState<NgoTaskItemDto | null>(null);
   const [taskDeleteTarget, setTaskDeleteTarget] = useState<NgoTaskItemDto | null>(null);
@@ -530,7 +540,18 @@ export function NgoPortal({
     ];
     if (deepLinkTarget.eventId && (deepLinkTarget.tab === 'events' || !deepLinkTarget.tab)) {
       setSelectedEventId(deepLinkTarget.eventId);
-      setManageTab('overview');
+      if (deepLinkTarget.taskId) {
+        setManageTab('tasks');
+        setHighlightTaskId(deepLinkTarget.taskId);
+        setTimeout(() => {
+          document
+            .getElementById(`ngo-task-${deepLinkTarget.taskId}`)
+            ?.scrollIntoView({behavior: 'smooth', block: 'center'});
+        }, 200);
+      } else {
+        setManageTab('overview');
+        setHighlightTaskId(null);
+      }
       setSection('manage');
       setMobileNavOpen(false);
       return;
@@ -814,6 +835,22 @@ export function NgoPortal({
   const handleCreateTask = async (e: FormEvent) => {
     e.preventDefault();
     if (!selectedEventId) return;
+    if (taskProofRequired) {
+      if (taskProofInstructions.trim().length < 5) {
+        setBanner({
+          type: 'error',
+          text: 'Describe the required image proof evidence (at least 5 characters).',
+        });
+        return;
+      }
+      if (taskProofMaxImages < taskProofMinImages) {
+        setBanner({
+          type: 'error',
+          text: 'Maximum proof image count cannot be less than minimum image count.',
+        });
+        return;
+      }
+    }
     setCreatingTask(true);
     setBanner(null);
     try {
@@ -823,11 +860,24 @@ export function NgoPortal({
         description: taskDesc.trim(),
         priority: taskPriority,
         dueDate: taskDueDate ? new Date(taskDueDate).toISOString() : null,
+        proofConfig: taskProofRequired
+          ? {
+              required: true,
+              instructions: taskProofInstructions.trim(),
+              minImages: taskProofMinImages,
+              maxImages: taskProofMaxImages,
+              maxFileSizeBytes: 5 * 1024 * 1024,
+            }
+          : {required: false},
       });
       setBanner({type: 'success', text: res.message});
       setTaskTitle('');
       setTaskDesc('');
       setTaskDueDate('');
+      setTaskProofRequired(false);
+      setTaskProofInstructions('');
+      setTaskProofMinImages(1);
+      setTaskProofMaxImages(3);
       await Promise.all([
         loadTasksAndPool(selectedEventId),
         loadSelectedEventDetail(selectedEventId),
@@ -2773,6 +2823,94 @@ export function NgoPortal({
                               />
                             </div>
 
+                            <div className="rounded-lg border border-border-subtle bg-canvas p-4 space-y-3">
+                              <label className="flex items-center gap-2.5 text-sm font-medium text-ink-primary cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={taskProofRequired}
+                                  onChange={(e) => setTaskProofRequired(e.target.checked)}
+                                />
+                                Image Proof Required
+                              </label>
+                              <p className="text-xs text-ink-secondary">
+                                When enabled, the assigned volunteer must upload photo evidence (JPG, JPEG, PNG, or WebP) and receive your approval before the task is marked completed.
+                              </p>
+
+                              {taskProofRequired && (
+                                <div className="space-y-3 pt-2 border-t border-border-subtle">
+                                  <div>
+                                    <label
+                                      htmlFor="nt-proof-inst"
+                                      className="block text-xs font-medium mb-1"
+                                    >
+                                      Required Evidence Description *
+                                    </label>
+                                    <textarea
+                                      id="nt-proof-inst"
+                                      rows={2}
+                                      required={taskProofRequired}
+                                      maxLength={1000}
+                                      value={taskProofInstructions}
+                                      onChange={(e) => setTaskProofInstructions(e.target.value)}
+                                      placeholder="e.g. Upload a clear photo of the completed registration desk and signed volunteer sheet."
+                                      className="w-full px-3 py-2 text-sm bg-surface border border-border-subtle rounded-lg"
+                                    />
+                                  </div>
+                                  <div className="grid grid-cols-2 gap-3 max-w-sm">
+                                    <div>
+                                      <label
+                                        htmlFor="nt-proof-min"
+                                        className="block text-xs font-medium mb-1"
+                                      >
+                                        Min Images (1–10)
+                                      </label>
+                                      <input
+                                        id="nt-proof-min"
+                                        type="number"
+                                        min={1}
+                                        max={10}
+                                        value={taskProofMinImages}
+                                        onChange={(e) => {
+                                          const nextMin = Math.max(
+                                            1,
+                                            Math.min(10, Number(e.target.value) || 1)
+                                          );
+                                          setTaskProofMinImages(nextMin);
+                                          if (taskProofMaxImages < nextMin) {
+                                            setTaskProofMaxImages(nextMin);
+                                          }
+                                        }}
+                                        className="w-full px-3 py-2 text-sm bg-surface border border-border-subtle rounded-lg font-mono tabular-nums"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label
+                                        htmlFor="nt-proof-max"
+                                        className="block text-xs font-medium mb-1"
+                                      >
+                                        Max Images (1–10)
+                                      </label>
+                                      <input
+                                        id="nt-proof-max"
+                                        type="number"
+                                        min={taskProofMinImages}
+                                        max={10}
+                                        value={taskProofMaxImages}
+                                        onChange={(e) => {
+                                          const nextMax = Math.max(
+                                            taskProofMinImages,
+                                            Math.min(10, Number(e.target.value) || taskProofMinImages)
+                                          );
+                                          setTaskProofMaxImages(nextMax);
+                                        }}
+                                        className="w-full px-3 py-2 text-sm bg-surface border border-border-subtle rounded-lg font-mono tabular-nums"
+                                      />
+                                    </div>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+
                             <div className="flex justify-end">
                               <button
                                 type="submit"
@@ -2801,67 +2939,102 @@ export function NgoPortal({
                           No tasks allocated for this event yet.
                         </div>
                       ) : (
-                        tasks.map((task) => (
-                          <div
-                            key={task._id}
-                            className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4"
-                          >
-                            <div className="space-y-1 min-w-0">
-                              <div className="flex flex-wrap items-center gap-2 text-xs text-ink-secondary">
-                                <span
-                                  className={`font-semibold ${statusTextTone(task.status)}`}
-                                >
-                                  {formatLabel(task.status)}
-                                </span>
-                                <span aria-hidden="true">·</span>
-                                <span>{formatLabel(task.priority)} Priority</span>
-                                <span aria-hidden="true">·</span>
-                                <span>
-                                  Assigned to {task.assignee?.fullName || 'Volunteer'}
-                                </span>
-                                {task.dueDate && (
-                                  <>
-                                    <span aria-hidden="true">·</span>
-                                    <span className="font-mono tabular-nums">
-                                      Due {formatDateShort(task.dueDate)}
+                        tasks.map((task) => {
+                          const isHighlighted = highlightTaskId === task._id;
+                          return (
+                            <div
+                              key={task._id}
+                              id={`ngo-task-${task._id}`}
+                              className={`p-5 transition-colors ${
+                                isHighlighted
+                                  ? 'bg-[#F0F7F2] ring-1 ring-inset ring-sage/40'
+                                  : ''
+                              }`}
+                            >
+                              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                                <div className="space-y-1 min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2 text-xs text-ink-secondary">
+                                    <span
+                                      className={`font-semibold ${statusTextTone(task.status)}`}
+                                    >
+                                      {formatLabel(task.status)}
                                     </span>
-                                  </>
-                                )}
-                              </div>
-                              <div className="text-sm font-semibold text-ink-primary">
-                                {task.title}
-                              </div>
-                              {task.description && (
-                                <div className="text-xs text-ink-secondary">
-                                  {task.description}
+                                    <TaskProofStatusBadge
+                                      status={task.proofStatus}
+                                      required={Boolean(task.proofConfig?.required)}
+                                    />
+                                    <span aria-hidden="true">·</span>
+                                    <span>{formatLabel(task.priority)} Priority</span>
+                                    <span aria-hidden="true">·</span>
+                                    <span>
+                                      Assigned to {task.assignee?.fullName || 'Volunteer'}
+                                      {task.assignee?.uniquePlatformId
+                                        ? ` (${task.assignee.uniquePlatformId})`
+                                        : ''}
+                                    </span>
+                                    {task.dueDate && (
+                                      <>
+                                        <span aria-hidden="true">·</span>
+                                        <span className="font-mono tabular-nums">
+                                          Due {formatDateShort(task.dueDate)}
+                                        </span>
+                                      </>
+                                    )}
+                                  </div>
+                                  <div className="text-sm font-semibold text-ink-primary">
+                                    {task.title}
+                                  </div>
+                                  {task.description && (
+                                    <div className="text-xs text-ink-secondary">
+                                      {task.description}
+                                    </div>
+                                  )}
+                                  {task.completionNote && (
+                                    <div className="text-xs text-sage">
+                                      Volunteer note: {task.completionNote}
+                                    </div>
+                                  )}
                                 </div>
-                              )}
-                              {task.completionNote && (
-                                <div className="text-xs text-sage">
-                                  Volunteer note: {task.completionNote}
-                                </div>
-                              )}
-                            </div>
 
-                            <div className="flex items-center gap-2 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => setTaskEditTarget({...task})}
-                                className="px-3 py-1.5 text-xs font-medium bg-surface-muted border border-border-subtle rounded-lg hover:bg-[#EAEAE5] cursor-pointer"
-                              >
-                                Edit
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setTaskDeleteTarget(task)}
-                                aria-label={`Delete task ${task.title}`}
-                                className="p-2 text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-lg hover:bg-[#FEE2E2] cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => setTaskEditTarget({...task})}
+                                    className="px-3 py-1.5 text-xs font-medium bg-surface-muted border border-border-subtle rounded-lg hover:bg-[#EAEAE5] cursor-pointer"
+                                  >
+                                    Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setTaskDeleteTarget(task)}
+                                    aria-label={`Delete task ${task.title}`}
+                                    className="p-2 text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-lg hover:bg-[#FEE2E2] cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              {task.proofConfig?.required && (
+                                <NgoTaskProofReviewPanel
+                                  token={token}
+                                  task={task}
+                                  onReviewed={(updatedTask, message) => {
+                                    setTasks((prev) =>
+                                      prev.map((item) =>
+                                        item._id === updatedTask._id
+                                          ? {...updatedTask, assignee: item.assignee}
+                                          : item
+                                      )
+                                    );
+                                    setBanner({type: 'success', text: message});
+                                    void loadSelectedEventDetail(selectedEventId!);
+                                  }}
+                                />
+                              )}
                             </div>
-                          </div>
-                        ))
+                          );
+                        })
                       )}
                     </div>
                   </div>
@@ -3381,8 +3554,22 @@ export function NgoPortal({
                 >
                   <option value="assigned">Assigned</option>
                   <option value="in_progress">In Progress</option>
-                  <option value="completed">Completed</option>
+                  <option
+                    value="completed"
+                    disabled={
+                      Boolean(taskEditTarget.proofConfig?.required) &&
+                      taskEditTarget.proofStatus !== 'approved'
+                    }
+                  >
+                    Completed
+                  </option>
                 </select>
+                {taskEditTarget.proofConfig?.required &&
+                  taskEditTarget.proofStatus !== 'approved' && (
+                    <p className="text-[11px] text-ink-secondary mt-1">
+                      Approve submitted image proof in the task list to mark completed.
+                    </p>
+                  )}
               </div>
             </div>
             <div className="flex justify-end gap-2">

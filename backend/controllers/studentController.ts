@@ -23,6 +23,7 @@ import {
   normalizeRegistrationStatus,
 } from '../utils/eventLifecycle.ts';
 import {assertPlainString, optionalPlainString} from '../utils/sanitize.ts';
+import {serializeTaskForClient} from '../utils/taskProofSerializer.ts';
 import {runOptionalTransaction} from '../utils/transaction.ts';
 
 function parsePagination(query: Record<string, unknown>): {
@@ -590,7 +591,10 @@ export async function listStudentTasks(
   const eventMap = new Map(events.map((e) => [String(e._id), e]));
 
   const items = tasks.map((task) => ({
-    ...task,
+    ...serializeTaskForClient(
+      task as unknown as Record<string, unknown> & {_id: unknown},
+      'student'
+    ),
     event: eventMap.get(String(task.eventId)) || null,
   }));
 
@@ -664,6 +668,35 @@ export async function updateStudentTaskStatus(
     return;
   }
 
+  if (
+    task.proofConfig?.required &&
+    nextStatus === 'completed' &&
+    task.proofStatus !== 'approved'
+  ) {
+    res.status(400).json({
+      success: false,
+      code: 'PROOF_SUBMISSION_REQUIRED',
+      error:
+        'This task requires image proof. Upload the required proof images and wait for NGO approval to complete it.',
+    });
+    return;
+  }
+
+  if (
+    task.proofConfig?.required &&
+    task.status === 'completed' &&
+    task.proofStatus === 'approved' &&
+    nextStatus !== 'completed'
+  ) {
+    res.status(403).json({
+      success: false,
+      code: 'APPROVED_TASK_LOCKED',
+      error:
+        'This task completion has already been approved by the NGO and cannot be reopened by the volunteer.',
+    });
+    return;
+  }
+
   const previousStatus = task.status;
   task.status = nextStatus;
   if ('completionNote' in (req.body || {})) {
@@ -695,13 +728,15 @@ export async function updateStudentTaskStatus(
       message: `A volunteer marked task '${task.title}' as completed.`,
       type: 'task',
       relatedEntityId: String(task._id),
+      eventId: task.eventId,
+      deepLink: `/dashboard?tab=events&eventId=${encodeURIComponent(String(task.eventId))}&taskId=${encodeURIComponent(String(task._id))}`,
     });
   }
 
   res.status(200).json({
     success: true,
     message: 'Task status updated.',
-    task,
+    task: serializeTaskForClient(task, 'student'),
   });
 }
 

@@ -51,6 +51,10 @@ import {
 } from './StudentEngagementPanels';
 import {StudentEventRecruitmentCard} from './RecruitmentSafetyPanels';
 import {
+  StudentTaskProofPanel,
+  TaskProofStatusBadge,
+} from './TaskProofComponents';
+import {
   acceptStudentWaitlistOfferApi,
   cancelStudentRegistrationApi,
   downloadStudentEventIcsApi,
@@ -188,6 +192,7 @@ export function StudentPortal({
     feedbackId?: string;
     userId?: string;
     logId?: string;
+    taskId?: string;
     seq: number;
   } | null;
 } = {}) {
@@ -198,6 +203,7 @@ export function StudentPortal({
   const [highlightInvitationId, setHighlightInvitationId] = useState<string | undefined>(
     undefined
   );
+  const [highlightTaskId, setHighlightTaskId] = useState<string | undefined>(undefined);
   const [acceptingOfferId, setAcceptingOfferId] = useState<string | null>(null);
   const [feedbackTarget, setFeedbackTarget] = useState<{eventId: string; title: string} | null>(null);
   const [initialQrCode] = useState<string>(() => {
@@ -486,6 +492,18 @@ export function StudentPortal({
       setHighlightInvitationId(deepLinkTarget.invitationId);
     } else if (deepLinkTarget.tab !== 'invitations') {
       setHighlightInvitationId(undefined);
+    }
+    if (deepLinkTarget.taskId) {
+      setHighlightTaskId(deepLinkTarget.taskId);
+      setTaskStatusFilter('');
+      setTaskPage(1);
+      setTimeout(() => {
+        document
+          .getElementById(`student-task-${deepLinkTarget.taskId}`)
+          ?.scrollIntoView({behavior: 'smooth', block: 'center'});
+      }, 150);
+    } else if (deepLinkTarget.tab !== 'tasks') {
+      setHighlightTaskId(undefined);
     }
     if (
       deepLinkTarget.eventId &&
@@ -1652,77 +1670,108 @@ export function StudentPortal({
                 {tasks.map((task) => {
                   const eventCancelled = task.event?.status === 'cancelled';
                   const busy = taskUpdatingId === task._id;
+                  const proofRequired = Boolean(task.proofConfig?.required);
+                  const isHighlighted = highlightTaskId === task._id;
                   return (
                     <div
                       key={task._id}
-                      className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                      id={`student-task-${task._id}`}
+                      className={`p-5 transition-colors ${
+                        isHighlighted ? 'bg-[#F0F7F2] ring-1 ring-inset ring-sage/40' : ''
+                      }`}
                     >
-                      <div className="space-y-1.5 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-ink-secondary">
-                          <span className={`font-semibold ${statusTextTone(task.status)}`}>
-                            {formatLabel(task.status)}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span>{formatLabel(task.priority)} Priority</span>
-                          <span aria-hidden="true">·</span>
-                          <span>{task.event?.title || 'Event'}</span>
-                          {task.dueDate && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="font-mono tabular-nums">
-                                Due {formatDateShort(task.dueDate)}
-                              </span>
-                            </>
+                      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-ink-secondary">
+                            <span className={`font-semibold ${statusTextTone(task.status)}`}>
+                              {formatLabel(task.status)}
+                            </span>
+                            <TaskProofStatusBadge
+                              status={task.proofStatus}
+                              required={proofRequired}
+                            />
+                            <span aria-hidden="true">·</span>
+                            <span>{formatLabel(task.priority)} Priority</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{task.event?.title || 'Event'}</span>
+                            {task.dueDate && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono tabular-nums">
+                                  Due {formatDateShort(task.dueDate)}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          <div className="text-base font-semibold text-ink-primary">
+                            {task.title}
+                          </div>
+                          {task.description && (
+                            <p className="text-sm text-ink-secondary">{task.description}</p>
+                          )}
+                          {task.completionNote && (
+                            <p className="text-xs text-ink-secondary">
+                              Completion note: {task.completionNote}
+                            </p>
                           )}
                         </div>
-                        <div className="text-base font-semibold text-ink-primary">
-                          {task.title}
-                        </div>
-                        {task.description && (
-                          <p className="text-sm text-ink-secondary">{task.description}</p>
-                        )}
-                        {task.completionNote && (
-                          <p className="text-xs text-ink-secondary">
-                            Completion note: {task.completionNote}
-                          </p>
+
+                        {!eventCancelled && (
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {task.status === 'assigned' && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleTaskStatusChange(task, 'in_progress')}
+                                className="px-3 py-2 text-xs font-medium bg-surface-muted border border-border-subtle rounded-lg hover:bg-[#EAEAE5] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                              >
+                                Start Task
+                              </button>
+                            )}
+                            {!proofRequired &&
+                              (task.status !== 'completed' ? (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setTaskCompleteTarget(task);
+                                    setCompletionNote(task.completionNote || '');
+                                  }}
+                                  className="px-3 py-2 text-xs font-medium text-white bg-sage rounded-lg hover:bg-sage-hover whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                                >
+                                  Mark Completed
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleTaskStatusChange(task, 'in_progress')}
+                                  className="px-3 py-2 text-xs font-medium text-ink-secondary bg-surface-muted border border-border-subtle rounded-lg hover:text-ink-primary whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                                >
+                                  Reopen
+                                </button>
+                              ))}
+                          </div>
                         )}
                       </div>
 
-                      {!eventCancelled && (
-                        <div className="flex flex-wrap items-center gap-2 shrink-0">
-                          {task.status === 'assigned' && (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void handleTaskStatusChange(task, 'in_progress')}
-                              className="px-3 py-2 text-xs font-medium bg-surface-muted border border-border-subtle rounded-lg hover:bg-[#EAEAE5] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-                            >
-                              Start Task
-                            </button>
-                          )}
-                          {task.status !== 'completed' ? (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => {
-                                setTaskCompleteTarget(task);
-                                setCompletionNote(task.completionNote || '');
-                              }}
-                              className="px-3 py-2 text-xs font-medium text-white bg-sage rounded-lg hover:bg-sage-hover whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-                            >
-                              Mark Completed
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void handleTaskStatusChange(task, 'in_progress')}
-                              className="px-3 py-2 text-xs font-medium text-ink-secondary bg-surface-muted border border-border-subtle rounded-lg hover:text-ink-primary whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-                            >
-                              Reopen
-                            </button>
-                          )}
-                        </div>
+                      {proofRequired && (
+                        <StudentTaskProofPanel
+                          token={token}
+                          task={task}
+                          eventCancelled={eventCancelled}
+                          onSubmitted={(updatedTask, message) => {
+                            setTasks((prev) =>
+                              prev.map((item) =>
+                                item._id === updatedTask._id
+                                  ? {...updatedTask, event: item.event}
+                                  : item
+                              )
+                            );
+                            setBanner({type: 'success', text: message});
+                            void loadProfileSummary();
+                          }}
+                        />
                       )}
                     </div>
                   );

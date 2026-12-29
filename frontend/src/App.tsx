@@ -116,6 +116,7 @@ function AppShell() {
     feedbackId?: string;
     userId?: string;
     logId?: string;
+    taskId?: string;
     seq: number;
   } | null>(null);
 
@@ -133,6 +134,7 @@ function AppShell() {
           feedbackId: parsed.searchParams.get('feedbackId') || undefined,
           userId: parsed.searchParams.get('userId') || undefined,
           logId: parsed.searchParams.get('logId') || undefined,
+          taskId: parsed.searchParams.get('taskId') || undefined,
           seq: (prev?.seq || 0) + 1,
         }));
       } catch {
