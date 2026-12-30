@@ -2777,6 +2777,19 @@ export interface StudentNotificationPrefsDto {
 export interface StudentPreferencesDto {
   preferredCategories: string[];
   interestedSectors?: string[];
+  sectorOtherDescription?: string | null;
+  teachingPreferences?: {
+    subjects: string[];
+    otherSubjectDescription?: string;
+    classGroups: string[];
+    experienceLevel: 'beginner' | 'some_experience' | 'experienced' | null;
+    preferredLanguages: string[];
+    otherLanguageDescription?: string;
+    additionalDetails?: string;
+    selfDeclared?: boolean;
+    reviewStatus?: string;
+    updatedAt?: string | null;
+  } | null;
   skills: string[];
   qualifications: string[];
   preferredLocations: string[];
@@ -2954,6 +2967,8 @@ export async function updateStudentPreferencesApi(
   payload: Partial<{
     preferredCategories: string[];
     interestedSectors: string[];
+    sectorOtherDescription?: string | null;
+    teachingPreferences?: StudentPreferencesDto['teachingPreferences'];
     skills: string[];
     qualifications: string[];
     preferredLocations: string[];
@@ -5833,3 +5848,552 @@ export async function updateAdminEventSectorApi(
   });
   return parseApiResponse(res);
 }
+
+// ==================== COMMUNITY DEVELOPMENT PROGRAMMES ====================
+
+export interface CommunityProgrammeDto {
+  _id: string;
+  programmeCode: string;
+  ngoUserId: string;
+  ngoPlatformId?: string | null;
+  ngoName?: string | null;
+  ngoVerified?: boolean;
+  name: string;
+  description: string;
+  sector: string;
+  sectorOtherDescription?: string | null;
+  sectorDisplay: string;
+  objectives?: string;
+  institutionType: string;
+  institutionName?: string;
+  location: {
+    village?: string;
+    mandal?: string;
+    district: string;
+    state: string;
+    pincode?: string;
+    addressNote?: string;
+  };
+  coordinatorName: string;
+  coordinatorContact?: string;
+  involvesChildren: boolean;
+  educationDetails?: {
+    subjects: string[];
+    otherSubjectDescription?: string;
+    classGroups: string[];
+    aggregateBeneficiaries: number;
+    languagesRequired: string[];
+    otherLanguageDescription?: string;
+    preferredExperienceLevel?: string | null;
+    preferredQualifications?: string;
+  } | null;
+  requirements: {
+    volunteersRequired: number;
+    skillsRequired: string[];
+    preferredExperience?: string;
+    qualificationsRequired?: string;
+    preferredVolunteerSectors?: string[];
+    responsibilities?: string;
+    eligibilityRequirements?: string;
+  };
+  schedule: {
+    startDate: string;
+    endDate: string;
+    recurringDays: string[];
+    startTime: string;
+    endTime: string;
+    sessionDurationMinutes: number;
+    timezone: string;
+    extendedUntil?: string | null;
+  } | null;
+  scheduleSummary: string;
+  safeguarding: {
+    declarationAccepted: boolean;
+    permissionObtained: boolean;
+    supervisionArranged: boolean;
+    childProtectionFollowed: boolean;
+    noUnauthorisedContact: boolean;
+    noUnnecessaryChildData: boolean;
+    mediaConsentFollowed: boolean;
+    declaredAt?: string | null;
+    permissionDocumentsCount: number;
+    permissionDocuments: Array<{
+      _id: string;
+      originalName: string;
+      mimeType: string;
+      bytes: number;
+      description?: string;
+      verificationStatus: string;
+      reviewNote?: string;
+      uploadedAt: string;
+    }>;
+  };
+  status: string;
+  reviewNote?: string;
+  approvedVolunteerCount: number;
+  totalCompletedSessions: number;
+  totalVerifiedHours: number;
+  matchScore?: number;
+  matchReasons?: string[];
+  myApplication?: {
+    _id: string;
+    status: string;
+    assignedResponsibilities?: string;
+    totalVerifiedHours: number;
+    sessionsAttendedCount: number;
+    createdAt: string;
+  } | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface ProgrammeSessionDto {
+  _id: string;
+  programmeId: string;
+  programmeName?: string;
+  sessionNumber: number;
+  sessionDateKey: string;
+  dayOfWeek: string;
+  startTime: string;
+  endTime: string;
+  durationMinutes: number;
+  startAt: string;
+  endAt: string;
+  timezone: string;
+  status: string;
+  assignedVolunteerIds: string[];
+  activityReport?: string;
+  progressObservations?: string;
+  cancellationReason?: string;
+  replacementNeededCount?: number;
+  replacementNote?: string;
+}
+
+export interface ProgrammeApplicationItemDto {
+  _id: string;
+  programmeId: string;
+  studentUserId: string;
+  studentPlatformId?: string | null;
+  status: string;
+  motivationNote?: string;
+  availabilityNote?: string;
+  assignedResponsibilities?: string;
+  matchScore: number;
+  matchBreakdown?: {reasons?: string[]};
+  totalVerifiedHours: number;
+  sessionsAttendedCount: number;
+  volunteer?: {
+    userId: string;
+    platformId?: string | null;
+    fullName: string;
+    institution?: string;
+    department?: string;
+    yearOfStudy?: string;
+    skills?: string[];
+    educationClassification?: string;
+    interestedSectors?: string[];
+    teachingPreferences?: {
+      subjects: string[];
+      classGroups: string[];
+      experienceLevel: string | null;
+      preferredLanguages: string[];
+      additionalDetails?: string;
+      selfDeclared?: boolean;
+    } | null;
+  };
+  programme?: Partial<CommunityProgrammeDto> | null;
+}
+
+export interface ProgrammeReportDto {
+  _id: string;
+  programmeId: string;
+  periodLabel: string;
+  periodStart: string;
+  periodEnd: string;
+  sessionsScheduled: number;
+  sessionsCompleted: number;
+  volunteerParticipationCount: number;
+  verifiedVolunteerHours: number;
+  aggregateBeneficiaries: number;
+  activitiesCovered: string;
+  attendanceConsistencyPercent: number;
+  challengesFaced?: string;
+  achievements?: string;
+  educationObservations?: string;
+  verificationStatus: string;
+  verificationNote?: string;
+  version: number;
+  createdAt: string;
+}
+
+export interface SafeguardingIncidentDto {
+  _id: string;
+  programmeId: string;
+  category: string;
+  severity: string;
+  summary: string;
+  details: string;
+  status: string;
+  reportedByRole: string;
+  resolutionNote?: string;
+  createdAt: string;
+}
+
+export async function fetchStudentProgrammesApi(token: string | null): Promise<{
+  success: boolean;
+  programmes: CommunityProgrammeDto[];
+  missingSectorSelection: boolean;
+}> {
+  const res = await apiFetch('/api/student/programmes', {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function fetchStudentProgrammeScheduleApi(token: string | null): Promise<{
+  success: boolean;
+  applications: ProgrammeApplicationItemDto[];
+  sessions: ProgrammeSessionDto[];
+  attendance: Array<{
+    _id: string;
+    programmeId: string;
+    programmeSessionId: string;
+    sessionDateKey: string;
+    checkInAt: string;
+    checkOutAt?: string | null;
+    calculatedHours: number;
+    status: string;
+  }>;
+  totalVerifiedHours: number;
+}> {
+  const res = await apiFetch('/api/student/programmes/my-schedule', {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function applyToProgrammeApi(
+  token: string | null,
+  programmeId: string,
+  payload: {motivationNote?: string; availabilityNote?: string}
+): Promise<{success: boolean; message: string}> {
+  const res = await apiFetch(`/api/student/programmes/${encodeURIComponent(programmeId)}/apply`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+    body: JSON.stringify(payload),
+  });
+  return parseApiResponse(res);
+}
+
+export async function withdrawProgrammeApplicationApi(
+  token: string | null,
+  applicationId: string,
+  reason = ''
+): Promise<{success: boolean}> {
+  const res = await apiFetch(
+    `/api/student/programme-applications/${encodeURIComponent(applicationId)}/withdraw`,
+    {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify({reason}),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function scanStudentProgrammeQrApi(
+  token: string | null,
+  qrToken: string
+): Promise<{success: boolean; purpose: 'check_in' | 'check_out'; checkIn: Record<string, unknown>}> {
+  const res = await apiFetch('/api/student/programmes/qr-scan', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+    body: JSON.stringify({token: qrToken}),
+  });
+  return parseApiResponse(res);
+}
+
+export async function reportProgrammeIncidentApi(
+  token: string | null,
+  role: 'student' | 'ngo',
+  programmeId: string,
+  payload: {category: string; severity: string; summary: string; details: string}
+): Promise<{success: boolean; message: string}> {
+  const base = role === 'ngo' ? '/api/ngo/programmes' : '/api/student/programmes';
+  const res = await apiFetch(`${base}/${encodeURIComponent(programmeId)}/incidents`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+    body: JSON.stringify(payload),
+  });
+  return parseApiResponse(res);
+}
+
+export async function fetchNgoProgrammesApi(token: string | null): Promise<{
+  success: boolean;
+  programmes: CommunityProgrammeDto[];
+}> {
+  const res = await apiFetch('/api/ngo/programmes', {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function createNgoProgrammeApi(
+  token: string | null,
+  payload: Record<string, unknown>
+): Promise<{success: boolean; message: string; programme: CommunityProgrammeDto}> {
+  const res = await apiFetch('/api/ngo/programmes', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+    body: JSON.stringify(payload),
+  });
+  return parseApiResponse(res);
+}
+
+export async function fetchNgoProgrammeDetailApi(
+  token: string | null,
+  programmeId: string
+): Promise<{
+  success: boolean;
+  programme: CommunityProgrammeDto;
+  applications: ProgrammeApplicationItemDto[];
+  sessions: ProgrammeSessionDto[];
+  reports: ProgrammeReportDto[];
+  qrCheckIns: Array<{
+    _id: string;
+    programmeSessionId: string;
+    studentUserId: string;
+    studentPlatformId?: string | null;
+    sessionDateKey: string;
+    checkInAt: string;
+    checkOutAt?: string | null;
+    calculatedHours: number;
+    status: string;
+  }>;
+}> {
+  const res = await apiFetch(`/api/ngo/programmes/${encodeURIComponent(programmeId)}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function submitNgoProgrammeForReviewApi(
+  token: string | null,
+  programmeId: string
+): Promise<{success: boolean; message: string; programme: CommunityProgrammeDto}> {
+  const res = await apiFetch(`/api/ngo/programmes/${encodeURIComponent(programmeId)}/submit`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function uploadProgrammePermissionDocApi(
+  token: string | null,
+  programmeId: string,
+  file: File,
+  description = ''
+): Promise<{success: boolean; message: string; programme: CommunityProgrammeDto}> {
+  const fd = new FormData();
+  fd.append('document', file);
+  if (description.trim()) fd.append('description', description.trim());
+  const res = await apiFetch(
+    `/api/ngo/programmes/${encodeURIComponent(programmeId)}/permission-documents`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: authHeaders(token),
+      body: fd,
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function decideNgoProgrammeApplicationApi(
+  token: string | null,
+  programmeId: string,
+  applicationId: string,
+  payload: {decision: 'approved' | 'rejected'; decisionNote?: string; assignedResponsibilities?: string}
+): Promise<{success: boolean}> {
+  const res = await apiFetch(
+    `/api/ngo/programmes/${encodeURIComponent(programmeId)}/applications/${encodeURIComponent(applicationId)}`,
+    {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify(payload),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function updateNgoProgrammeSessionApi(
+  token: string | null,
+  programmeId: string,
+  sessionId: string,
+  payload: Record<string, unknown>
+): Promise<{success: boolean; session: ProgrammeSessionDto}> {
+  const res = await apiFetch(
+    `/api/ngo/programmes/${encodeURIComponent(programmeId)}/sessions/${encodeURIComponent(sessionId)}`,
+    {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify(payload),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function createNgoProgrammeQrSessionApi(
+  token: string | null,
+  programmeId: string,
+  sessionId: string,
+  purpose: 'check_in' | 'check_out'
+): Promise<{
+  success: boolean;
+  qrSession: {
+    _id: string;
+    sessionNumber: number;
+    sessionDateKey: string;
+    purpose: string;
+    expiresAt: string;
+    token: string;
+  };
+}> {
+  const res = await apiFetch(
+    `/api/ngo/programmes/${encodeURIComponent(programmeId)}/sessions/${encodeURIComponent(sessionId)}/qr-sessions`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify({purpose, ttlMinutes: 90}),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function confirmNgoProgrammeCheckInApi(
+  token: string | null,
+  checkInId: string
+): Promise<{success: boolean}> {
+  const res = await apiFetch(
+    `/api/ngo/programme-check-ins/${encodeURIComponent(checkInId)}/confirm`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: authHeaders(token),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function submitNgoProgrammeReportApi(
+  token: string | null,
+  programmeId: string,
+  payload: Record<string, unknown>
+): Promise<{success: boolean; message: string; report: ProgrammeReportDto}> {
+  const res = await apiFetch(`/api/ngo/programmes/${encodeURIComponent(programmeId)}/reports`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+    body: JSON.stringify(payload),
+  });
+  return parseApiResponse(res);
+}
+
+export async function fetchAdminProgrammesOverviewApi(token: string | null): Promise<{
+  success: boolean;
+  statusCounts: Record<string, number>;
+  programmes: CommunityProgrammeDto[];
+  reports: ProgrammeReportDto[];
+  incidents: SafeguardingIncidentDto[];
+  flaggedCheckIns: Array<{_id: string; programmeId: string; sessionDateKey: string; flaggedIrregularity: string; calculatedHours: number}>;
+}> {
+  const res = await apiFetch('/api/admin/programmes', {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function reviewAdminProgrammeApi(
+  token: string | null,
+  programmeId: string,
+  action: 'approve' | 'reject' | 'request_documents' | 'pause' | 'resume' | 'complete' | 'cancel',
+  reason = ''
+): Promise<{success: boolean; programme: CommunityProgrammeDto; sessionsCreated: number; notifiedCount: number}> {
+  const res = await apiFetch(`/api/admin/programmes/${encodeURIComponent(programmeId)}/review`, {
+    method: 'PATCH',
+    credentials: 'include',
+    headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+    body: JSON.stringify({action, reason}),
+  });
+  return parseApiResponse(res);
+}
+
+export async function reviewAdminProgrammeReportApi(
+  token: string | null,
+  reportId: string,
+  status: string,
+  note = ''
+): Promise<{success: boolean}> {
+  const res = await apiFetch(`/api/admin/programme-reports/${encodeURIComponent(reportId)}/review`, {
+    method: 'PATCH',
+    credentials: 'include',
+    headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+    body: JSON.stringify({status, note}),
+  });
+  return parseApiResponse(res);
+}
+
+export async function updateAdminSafeguardingIncidentApi(
+  token: string | null,
+  incidentId: string,
+  status: string,
+  resolutionNote = ''
+): Promise<{success: boolean}> {
+  const res = await apiFetch(
+    `/api/admin/safeguarding-incidents/${encodeURIComponent(incidentId)}`,
+    {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify({status, resolutionNote}),
+    }
+  );
+  return parseApiResponse(res);
+}
+
+export async function fetchAdminProgrammePermissionDocBlob(
+  token: string | null,
+  programmeId: string,
+  docId: string
+): Promise<Blob> {
+  const res = await apiFetch(
+    `/api/admin/programmes/${encodeURIComponent(programmeId)}/permission-documents/${encodeURIComponent(docId)}/preview`,
+    {
+      method: 'GET',
+      credentials: 'include',
+      headers: authHeaders(token),
+    }
+  );
+  if (!res.ok) throw new Error('Unable to open private permission document.');
+  return res.blob();
+}
+

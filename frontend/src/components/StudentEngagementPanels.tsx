@@ -39,6 +39,11 @@ import {
   type VolunteeringMode,
 } from '../services/api';
 import {SectorInterestPicker} from './SectorInterestPicker';
+import {
+  EMPTY_TEACHING_PREFERENCES,
+  TeachingPreferencesFields,
+} from './TeachingPreferencesFields';
+import {type TeachingPreferencesDto} from '../utils/volunteeringSectors';
 import type {VolunteeringSector} from '../utils/volunteeringSectors';
 
 const DECLINE_REASON_OPTIONS: Array<{value: DeclineReason; label: string}> = [
@@ -942,6 +947,11 @@ export function InterestManagementSection({
 
   const [categories, setCategories] = useState<string[]>([]);
   const [interestedSectors, setInterestedSectors] = useState<VolunteeringSector[]>([]);
+  const [sectorOtherDescription, setSectorOtherDescription] = useState('');
+  const [teachingPreferences, setTeachingPreferences] = useState<TeachingPreferencesDto>({
+    ...EMPTY_TEACHING_PREFERENCES,
+  });
+  const [missingSectorsPrompt, setMissingSectorsPrompt] = useState(false);
   const [skillsInput, setSkillsInput] = useState('');
   const [qualificationsInput, setQualificationsInput] = useState('');
   const [locationsInput, setLocationsInput] = useState('');
@@ -956,7 +966,24 @@ export function InterestManagementSection({
   const hydrate = (prefs: StudentPreferencesDto) => {
     setCurrentPrefs(prefs);
     setCategories(prefs.preferredCategories || []);
-    setInterestedSectors((prefs.interestedSectors || []) as VolunteeringSector[]);
+    const nextSectors = (prefs.interestedSectors || []) as VolunteeringSector[];
+    setInterestedSectors(nextSectors);
+    setSectorOtherDescription(prefs.sectorOtherDescription || '');
+    setMissingSectorsPrompt(nextSectors.length === 0);
+    setTeachingPreferences(
+      prefs.teachingPreferences
+        ? {
+            subjects: prefs.teachingPreferences.subjects || [],
+            otherSubjectDescription: prefs.teachingPreferences.otherSubjectDescription || '',
+            classGroups: prefs.teachingPreferences.classGroups || [],
+            experienceLevel: prefs.teachingPreferences.experienceLevel || null,
+            preferredLanguages: prefs.teachingPreferences.preferredLanguages || [],
+            otherLanguageDescription: prefs.teachingPreferences.otherLanguageDescription || '',
+            additionalDetails: prefs.teachingPreferences.additionalDetails || '',
+            selfDeclared: true,
+          }
+        : {...EMPTY_TEACHING_PREFERENCES}
+    );
     setSkillsInput((prefs.skills || []).join(', '));
     setQualificationsInput((prefs.qualifications || []).join(', '));
     setLocationsInput((prefs.preferredLocations || []).join(', '));
@@ -1002,12 +1029,28 @@ export function InterestManagementSection({
     if (saving) return;
     setSaving(true);
     try {
+      if (interestedSectors.length < 1 || interestedSectors.length > 4) {
+        onBanner({type: 'error', text: 'Please select between 1 and 4 volunteering sectors.'});
+        setSaving(false);
+        return;
+      }
+      if (interestedSectors.includes('Other') && sectorOtherDescription.trim().length < 3) {
+        onBanner({type: 'error', text: 'Please describe the "Other" volunteering sector (at least 3 characters).'});
+        setSaving(false);
+        return;
+      }
       const parsedMaxDist = maxTravelDistanceKm.trim()
         ? Number(maxTravelDistanceKm.trim())
         : null;
       const res = await updateStudentPreferencesApi(token, {
         preferredCategories: categories,
         interestedSectors,
+        sectorOtherDescription: interestedSectors.includes('Other')
+          ? sectorOtherDescription.trim()
+          : null,
+        ...(interestedSectors.includes('Education')
+          ? {teachingPreferences}
+          : {}),
         skills: splitTags(skillsInput),
         qualifications: splitTags(qualificationsInput),
         preferredLocations: splitTags(locationsInput),
@@ -1091,18 +1134,30 @@ export function InterestManagementSection({
           )}
         </div>
 
-        {/* Predefined 11 Volunteering Sectors (single source of truth for event alerts) */}
-        <div className="rounded-xl border border-border-subtle bg-canvas/70 p-4 space-y-2.5">
+        {/* Predefined 11 Volunteering Sectors (mandatory 1–4, single source of truth for events & programmes) */}
+        <div className="rounded-xl border border-border-subtle bg-canvas/70 p-4 space-y-3">
           <SectorInterestPicker
             selected={interestedSectors}
             onChange={setInterestedSectors}
-            label="Select Your Volunteering Interests"
-            helperText="Receive alerts ONLY when NGOs publish events matching your selected sectors."
+            label="My Volunteering Sectors"
+            helperText="Select 1 to 4 sectors to receive matching event and ongoing programme alerts."
+            minSelected={1}
+            maxSelected={4}
+            required
+            otherDescription={sectorOtherDescription}
+            onOtherDescriptionChange={setSectorOtherDescription}
           />
-          {interestedSectors.length === 0 && (
+          {(missingSectorsPrompt || interestedSectors.length === 0) && (
             <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-              You have not selected any volunteering sectors yet. Choose one or more above to get personalized event notifications — we never assume your interests.
+              Profile completion required: please select 1 to 4 volunteering sectors above so we can match you with relevant events and ongoing programmes. We never assume your interests.
             </p>
+          )}
+          {interestedSectors.includes('Education') && (
+            <TeachingPreferencesFields
+              value={teachingPreferences}
+              onChange={setTeachingPreferences}
+              required
+            />
           )}
         </div>
 

@@ -11,6 +11,7 @@ import {AdminAutomationPanel} from './AdminAutomationPanel';
 import {AdminExceptionQueuePanel} from './AdminExceptionQueuePanel';
 import {AdminTaskProofOversightPanel} from './TaskProofComponents';
 import {AdminSmartRecruitmentPanel} from './AdminSmartRecruitmentPanel';
+import {AdminProgrammesPanel} from './AdminProgrammesPanel';
 import {McaDatasetImportPanel} from './McaDatasetImportPanel';
 import {VerificationBadges} from './VerificationBadges';
 import {useAutoRefresh} from '../hooks/useAutoRefresh';
@@ -2268,6 +2269,11 @@ export function AdminVerificationDashboard({
       {/* Smart Recruitment, Sectors & Graduation Classifications */}
       <div id="admin-section-smart-recruitment" className="bg-surface border border-border-subtle rounded-xl p-6">
         <AdminSmartRecruitmentPanel token={token} />
+      </div>
+
+      {/* Community Development Programme Monitoring */}
+      <div id="admin-section-programmes">
+        <AdminProgrammesPanel token={token} />
       </div>
 
       {/* Admin-only Unified Exception Queue & Verification Workflow Controls */}

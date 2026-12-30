@@ -63,6 +63,13 @@ import {
   triggerAdminGraduationClassificationJob,
   updateAdminEventSector,
 } from '../controllers/smartRecruitmentAdminController.ts';
+import {
+  listAdminProgrammesOverview,
+  reviewAdminProgramme,
+  reviewAdminProgrammeReport,
+  streamAdminProgrammePermissionDoc,
+  updateAdminSafeguardingIncident,
+} from '../controllers/programmeController.ts';
 import {getAdminHealthDiagnostics} from '../controllers/healthController.ts';
 import {
   getMcaDatasetImportDetail,
@@ -271,6 +278,28 @@ export function createAdminRouter(options?: {
     '/events/:eventId/sector',
     adminNotificationActionLimiter,
     asyncHandler(updateAdminEventSector)
+  );
+
+  // Admin Community Development Programme Monitoring
+  adminRouter.get('/programmes', asyncHandler(listAdminProgrammesOverview));
+  adminRouter.patch(
+    '/programmes/:programmeId/review',
+    adminNotificationActionLimiter,
+    asyncHandler(reviewAdminProgramme)
+  );
+  adminRouter.get(
+    '/programmes/:programmeId/permission-documents/:docId/preview',
+    asyncHandler(streamAdminProgrammePermissionDoc)
+  );
+  adminRouter.patch(
+    '/programme-reports/:reportId/review',
+    adminNotificationActionLimiter,
+    asyncHandler(reviewAdminProgrammeReport)
+  );
+  adminRouter.patch(
+    '/safeguarding-incidents/:incidentId',
+    adminNotificationActionLimiter,
+    asyncHandler(updateAdminSafeguardingIncident)
   );
 
   return adminRouter;

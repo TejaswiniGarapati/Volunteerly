@@ -33,6 +33,7 @@ import {
   TaskProofStatusBadge,
 } from './TaskProofComponents';
 import {NgoProfileEnhancements, NgoReliabilityCard} from './NgoEnhancementsPanel';
+import {NgoProgrammesPanel} from './NgoProgrammesPanel';
 import {
   VOLUNTEERING_SECTORS,
   getEducationClassificationMeta,
@@ -79,6 +80,7 @@ type NgoTopSection =
   | 'dashboard'
   | 'analytics'
   | 'events'
+  | 'programmes'
   | 'create'
   | 'certificates'
   | 'notifications'
@@ -105,6 +107,7 @@ const MAIN_NAV: Array<{
   {id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard},
   {id: 'analytics', label: 'Analytics & Reports', icon: BarChart3},
   {id: 'events', label: 'Manage Events', icon: FolderKanban},
+  {id: 'programmes', label: 'Ongoing Programmes', icon: Users},
   {id: 'create', label: 'Create Event', icon: CalendarPlus},
   {id: 'certificates', label: 'Certificates', icon: FileCheck2},
   {id: 'notifications', label: 'Notifications', icon: Bell},
@@ -1523,6 +1526,9 @@ export function NgoPortal({
             <NgoReliabilityCard token={token} />
           </div>
         )}
+
+        {/* TOP-LEVEL ONGOING COMMUNITY DEVELOPMENT PROGRAMMES */}
+        {section === 'programmes' && <NgoProgrammesPanel token={token} />}
 
         {/* TOP-LEVEL CERTIFICATE MANAGEMENT */}
         {section === 'certificates' && (

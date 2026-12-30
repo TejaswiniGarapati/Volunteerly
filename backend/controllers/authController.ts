@@ -33,7 +33,10 @@ import {
   computeEducationClassification,
   validateGraduationInput,
 } from '../utils/graduationClassification.ts';
-import {validateStudentInterestsInput} from '../utils/volunteeringSectors.ts';
+import {
+  validateMandatoryStudentSectorsInput,
+  validateTeachingPreferencesInput,
+} from '../utils/volunteeringSectors.ts';
 import {VerificationLog} from '../models/VerificationLog.ts';
 import {
   hashOpaqueToken,
@@ -388,7 +391,7 @@ export async function registerStudent(req: Request, res: Response): Promise<void
     return;
   }
 
-  // Parse optional multi-select volunteering interests (JSON string or comma-separated or array)
+  // Parse mandatory multi-select volunteering sectors (1–4 predefined sectors)
   let rawInterestsInput: unknown = req.body?.interestedSectors;
   if (typeof rawInterestsInput === 'string') {
     const trimmed = rawInterestsInput.trim();
@@ -401,7 +404,7 @@ export async function registerStudent(req: Request, res: Response): Promise<void
         res.status(400).json({
           success: false,
           code: 'INVALID_INTERESTED_SECTORS',
-          error: 'Volunteering interests must be a valid list of predefined sectors.',
+          error: 'Volunteering sectors must be a valid list of predefined sectors.',
         });
         return;
       }
@@ -409,12 +412,48 @@ export async function registerStudent(req: Request, res: Response): Promise<void
       rawInterestsInput = trimmed.split(',').map((s) => s.trim()).filter(Boolean);
     }
   }
-  const interestsCheck = validateStudentInterestsInput(rawInterestsInput);
+  const interestsCheck = validateMandatoryStudentSectorsInput(
+    rawInterestsInput,
+    req.body?.sectorOtherDescription,
+    {required: true}
+  );
   if (!interestsCheck.ok) {
     res.status(400).json({
       success: false,
       code: 'INVALID_INTERESTED_SECTORS',
       error: interestsCheck.error,
+    });
+    return;
+  }
+
+  // Parse Education-specific teaching preferences (mandatory when Education is selected)
+  const hasEducationSector = interestsCheck.interests.includes('Education');
+  let rawTeachingInput: unknown = req.body?.teachingPreferences;
+  if (typeof rawTeachingInput === 'string') {
+    const trimmed = rawTeachingInput.trim();
+    if (!trimmed) {
+      rawTeachingInput = null;
+    } else {
+      try {
+        rawTeachingInput = JSON.parse(trimmed);
+      } catch {
+        res.status(400).json({
+          success: false,
+          code: 'INVALID_TEACHING_PREFERENCES',
+          error: 'Teaching preferences must be valid JSON.',
+        });
+        return;
+      }
+    }
+  }
+  const teachingCheck = validateTeachingPreferencesInput(rawTeachingInput, {
+    required: hasEducationSector,
+  });
+  if (!teachingCheck.ok) {
+    res.status(400).json({
+      success: false,
+      code: 'INVALID_TEACHING_PREFERENCES',
+      error: teachingCheck.error,
     });
     return;
   }
@@ -562,17 +601,31 @@ export async function registerStudent(req: Request, res: Response): Promise<void
         totalCredits: 0,
       });
 
-      if (interestsCheck.interests.length > 0) {
-        await StudentPreference.findOneAndUpdate(
-          {studentUserId: user._id},
-          {
-            $set: {
-              interestedSectors: interestsCheck.interests,
-            },
-          },
-          {upsert: true, new: true}
-        );
+      const hasTeachingData =
+        hasEducationSector ||
+        teachingCheck.value.subjects.length > 0 ||
+        teachingCheck.value.classGroups.length > 0 ||
+        Boolean(teachingCheck.value.experienceLevel) ||
+        teachingCheck.value.preferredLanguages.length > 0;
+
+      const prefSet: Record<string, unknown> = {
+        interestedSectors: interestsCheck.interests,
+        sectorOtherDescription: interestsCheck.sectorOtherDescription,
+      };
+      if (hasTeachingData) {
+        prefSet.teachingPreferences = {
+          ...teachingCheck.value,
+          selfDeclared: true,
+          reviewStatus: 'none',
+          updatedAt: now,
+        };
       }
+
+      await StudentPreference.findOneAndUpdate(
+        {studentUserId: user._id},
+        {$set: prefSet},
+        {upsert: true, new: true}
+      );
 
       await AuditLog.create({
         actorUserId: user._id,
@@ -606,6 +659,8 @@ export async function registerStudent(req: Request, res: Response): Promise<void
           graduationYear: profile.graduationYear ?? null,
           educationClassification: profile.educationClassification || 'pending_graduation_info',
           interestedSectors: interestsCheck.interests,
+          sectorOtherDescription: interestsCheck.sectorOtherDescription,
+          teachingPreferences: hasEducationSector ? teachingCheck.value : null,
         },
       });
     } catch (profileErr) {

@@ -19,6 +19,7 @@ import {
   runEventLifecycleEngineTick,
 } from './lifecycleEngineService.ts';
 import {runDailyGraduationClassificationJob} from './graduationClassificationService.ts';
+import {extendActiveProgrammeSessionWindows} from './programmeService.ts';
 
 export const DEFAULT_BATCH_SIZE = 10;
 export const DEFAULT_MIN_SEND_DELAY_MS = 150;
@@ -493,6 +494,7 @@ export function startNotificationWorker(options: {
         triggerSource: 'interval',
         respectNextRunAt: true,
       }),
+      extendActiveProgrammeSessionWindows(),
     ])
       .catch(() => undefined)
       .finally(() => {

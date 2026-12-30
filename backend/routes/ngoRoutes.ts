@@ -85,7 +85,22 @@ import {
   uploadNgoLogoImage,
 } from '../controllers/mediaController.ts';
 import {shortageInviteLimiter} from '../middleware/rateLimit.ts';
-import {uploadProfileImage} from '../middleware/upload.ts';
+import {uploadProfileImage, uploadVerificationDocs} from '../middleware/upload.ts';
+import {
+  confirmNgoProgrammeCheckIn,
+  createNgoProgramme,
+  createNgoProgrammeQrSession,
+  decideProgrammeApplication,
+  getNgoProgrammeDetail,
+  listNgoProgrammes,
+  reportSafeguardingIncident,
+  revokeNgoProgrammeQrSession,
+  submitNgoProgrammeForReview,
+  submitNgoProgrammeReport,
+  updateNgoProgramme,
+  updateNgoProgrammeSession,
+  uploadProgrammePermissionEvidence,
+} from '../controllers/programmeController.ts';
 
 const ngoRouter = Router();
 
@@ -246,6 +261,46 @@ ngoRouter.get('/reliability', asyncHandler(getMyNgoReliabilityProfile));
 ngoRouter.get(
   '/events/:eventId/candidates/effectiveness',
   asyncHandler(getNgoEventCandidatesEffectiveness)
+);
+
+// Community Development Programmes (ongoing recurring programmes)
+ngoRouter.post('/programmes', asyncHandler(createNgoProgramme));
+ngoRouter.get('/programmes', asyncHandler(listNgoProgrammes));
+ngoRouter.get('/programmes/:programmeId', asyncHandler(getNgoProgrammeDetail));
+ngoRouter.patch('/programmes/:programmeId', asyncHandler(updateNgoProgramme));
+ngoRouter.post('/programmes/:programmeId/submit', asyncHandler(submitNgoProgrammeForReview));
+ngoRouter.post(
+  '/programmes/:programmeId/permission-documents',
+  uploadVerificationDocs.single('document'),
+  asyncHandler(uploadProgrammePermissionEvidence)
+);
+ngoRouter.patch(
+  '/programmes/:programmeId/applications/:applicationId',
+  asyncHandler(decideProgrammeApplication)
+);
+ngoRouter.patch(
+  '/programmes/:programmeId/sessions/:sessionId',
+  asyncHandler(updateNgoProgrammeSession)
+);
+ngoRouter.post(
+  '/programmes/:programmeId/sessions/:sessionId/qr-sessions',
+  asyncHandler(createNgoProgrammeQrSession)
+);
+ngoRouter.post(
+  '/programme-qr-sessions/:qrSessionId/revoke',
+  asyncHandler(revokeNgoProgrammeQrSession)
+);
+ngoRouter.post(
+  '/programme-check-ins/:checkInId/confirm',
+  asyncHandler(confirmNgoProgrammeCheckIn)
+);
+ngoRouter.post(
+  '/programmes/:programmeId/reports',
+  asyncHandler(submitNgoProgrammeReport)
+);
+ngoRouter.post(
+  '/programmes/:programmeId/incidents',
+  asyncHandler(reportSafeguardingIncident)
 );
 
 export default ngoRouter;

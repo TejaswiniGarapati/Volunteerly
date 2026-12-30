@@ -16,9 +16,30 @@ import {
   type VolunteeringMode,
 } from '../utils/engagementConstants.ts';
 import {
+  TEACHING_CLASS_GROUPS,
+  TEACHING_EXPERIENCE_LEVELS,
+  TEACHING_LANGUAGES,
+  TEACHING_SUBJECTS,
   VOLUNTEERING_SECTORS,
+  type TeachingClassGroup,
+  type TeachingExperienceLevel,
+  type TeachingLanguage,
+  type TeachingSubject,
   type VolunteeringSector,
 } from '../utils/volunteeringSectors.ts';
+
+export interface ITeachingPreferences {
+  subjects: TeachingSubject[];
+  otherSubjectDescription?: string;
+  classGroups: TeachingClassGroup[];
+  experienceLevel: TeachingExperienceLevel | null;
+  preferredLanguages: TeachingLanguage[];
+  otherLanguageDescription?: string;
+  additionalDetails?: string;
+  selfDeclared: boolean;
+  reviewStatus?: 'none' | 'pending_review' | 'reviewed';
+  updatedAt?: Date | null;
+}
 
 export interface INotificationPreferences {
   frequency: NotificationFrequency;
@@ -36,6 +57,8 @@ export interface IStudentPreference extends Document {
   studentUserId: mongoose.Types.ObjectId;
   preferredCategories: VolunteeringCategory[];
   interestedSectors: VolunteeringSector[];
+  sectorOtherDescription?: string | null;
+  teachingPreferences?: ITeachingPreferences | null;
   skills: string[];
   qualifications: string[];
   preferredLocations: string[];
@@ -156,6 +179,71 @@ const studentPreferenceSchema = new Schema<IStudentPreference>(
           Array.isArray(items) && items.length <= VOLUNTEERING_SECTORS.length,
         message: `Cannot select more than ${VOLUNTEERING_SECTORS.length} volunteering sectors.`,
       },
+    },
+    sectorOtherDescription: {
+      type: String,
+      default: null,
+      trim: true,
+      maxlength: 160,
+    },
+    teachingPreferences: {
+      type: new Schema<ITeachingPreferences>(
+        {
+          subjects: {
+            type: [String],
+            enum: TEACHING_SUBJECTS,
+            default: [],
+          },
+          otherSubjectDescription: {
+            type: String,
+            default: '',
+            trim: true,
+            maxlength: 160,
+          },
+          classGroups: {
+            type: [String],
+            enum: TEACHING_CLASS_GROUPS,
+            default: [],
+          },
+          experienceLevel: {
+            type: String,
+            enum: [...TEACHING_EXPERIENCE_LEVELS, null],
+            default: null,
+          },
+          preferredLanguages: {
+            type: [String],
+            enum: TEACHING_LANGUAGES,
+            default: [],
+          },
+          otherLanguageDescription: {
+            type: String,
+            default: '',
+            trim: true,
+            maxlength: 120,
+          },
+          additionalDetails: {
+            type: String,
+            default: '',
+            trim: true,
+            maxlength: 1000,
+          },
+          selfDeclared: {
+            type: Boolean,
+            default: true,
+          },
+          reviewStatus: {
+            type: String,
+            enum: ['none', 'pending_review', 'reviewed'],
+            default: 'none',
+          },
+          updatedAt: {
+            type: Date,
+            default: null,
+          },
+        },
+        {_id: false}
+      ),
+      default: null,
     },
     skills: {
       type: [String],

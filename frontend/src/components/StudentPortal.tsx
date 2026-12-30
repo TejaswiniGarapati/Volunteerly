@@ -65,6 +65,7 @@ import {
   StudentTaskProofPanel,
   TaskProofStatusBadge,
 } from './TaskProofComponents';
+import {StudentProgrammesPanel} from './StudentProgrammesPanel';
 import {
   acceptStudentWaitlistOfferApi,
   cancelStudentRegistrationApi,
@@ -100,6 +101,7 @@ type StudentSection =
   | 'recommended'
   | 'invitations'
   | 'discover'
+  | 'programmes'
   | 'registrations'
   | 'tasks'
   | 'attendance'
@@ -123,6 +125,7 @@ const NAV_ITEMS: Array<{
   {id: 'recommended', label: 'Recommended', icon: Sparkles},
   {id: 'invitations', label: 'Invitations', icon: Mail},
   {id: 'discover', label: 'Discover Events', icon: Compass},
+  {id: 'programmes', label: 'Ongoing Programmes', icon: Calendar},
   {id: 'registrations', label: 'My Registrations', icon: CalendarCheck},
   {id: 'tasks', label: 'My Tasks', icon: ClipboardList},
   {id: 'attendance', label: 'Attendance', icon: CheckCircle2},
@@ -2217,6 +2220,14 @@ export function StudentPortal({
 
         {/* MY PORTFOLIO */}
         {section === 'portfolio' && <StudentPortfolioSection token={token} />}
+
+        {/* ONGOING COMMUNITY DEVELOPMENT PROGRAMMES */}
+        {section === 'programmes' && (
+          <StudentProgrammesPanel
+            token={token}
+            onOpenInterests={() => setSection('interests')}
+          />
+        )}
 
         {/* QR ATTENDANCE CHECK-IN */}
         {section === 'qr' && (

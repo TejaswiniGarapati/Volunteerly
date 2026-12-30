@@ -46,8 +46,16 @@ import {
   type VolunteeringMode,
 } from '../utils/engagementConstants.ts';
 import {
+  STUDENT_SECTOR_MAX,
+  STUDENT_SECTOR_MIN,
+  TEACHING_CLASS_GROUPS,
+  TEACHING_EXPERIENCE_LABELS,
+  TEACHING_EXPERIENCE_LEVELS,
+  TEACHING_LANGUAGES,
+  TEACHING_SUBJECTS,
   VOLUNTEERING_SECTORS,
-  validateStudentInterestsInput,
+  validateMandatoryStudentSectorsInput,
+  validateTeachingPreferencesInput,
   type VolunteeringSector,
 } from '../utils/volunteeringSectors.ts';
 import {
@@ -96,6 +104,8 @@ function buildDefaultPreferencePayload() {
   return {
     preferredCategories: [] as VolunteeringCategory[],
     interestedSectors: [] as VolunteeringSector[],
+    sectorOtherDescription: null as string | null,
+    teachingPreferences: null as Record<string, unknown> | null,
     skills: [] as string[],
     qualifications: [] as string[],
     preferredLocations: [] as string[],
@@ -123,6 +133,19 @@ function serializePreferenceResponse(
   pref: {
     preferredCategories?: VolunteeringCategory[];
     interestedSectors?: VolunteeringSector[];
+    sectorOtherDescription?: string | null;
+    teachingPreferences?: {
+      subjects?: string[];
+      otherSubjectDescription?: string;
+      classGroups?: string[];
+      experienceLevel?: string | null;
+      preferredLanguages?: string[];
+      otherLanguageDescription?: string;
+      additionalDetails?: string;
+      selfDeclared?: boolean;
+      reviewStatus?: string;
+      updatedAt?: Date | null;
+    } | null;
     skills?: string[];
     qualifications?: string[];
     preferredLocations?: string[];
@@ -159,6 +182,23 @@ function serializePreferenceResponse(
       ? {
           preferredCategories: pref.preferredCategories || [],
           interestedSectors: pref.interestedSectors || [],
+          sectorOtherDescription: pref.sectorOtherDescription || null,
+          teachingPreferences: pref.teachingPreferences
+            ? {
+                subjects: pref.teachingPreferences.subjects || [],
+                otherSubjectDescription:
+                  pref.teachingPreferences.otherSubjectDescription || '',
+                classGroups: pref.teachingPreferences.classGroups || [],
+                experienceLevel: pref.teachingPreferences.experienceLevel || null,
+                preferredLanguages: pref.teachingPreferences.preferredLanguages || [],
+                otherLanguageDescription:
+                  pref.teachingPreferences.otherLanguageDescription || '',
+                additionalDetails: pref.teachingPreferences.additionalDetails || '',
+                selfDeclared: pref.teachingPreferences.selfDeclared !== false,
+                reviewStatus: pref.teachingPreferences.reviewStatus || 'none',
+                updatedAt: pref.teachingPreferences.updatedAt || null,
+              }
+            : null,
           skills: pref.skills || [],
           qualifications: pref.qualifications || [],
           preferredLocations: pref.preferredLocations || [],
@@ -196,9 +236,27 @@ function serializePreferenceResponse(
     // Strictly separated soft learned affinities (read-only signal, never overwrites explicit choices)
     learnedAffinities: serializeAffinities(pref?.categoryAffinities),
     profileSkills,
+    missingSectorSelection:
+      !pref || !Array.isArray(pref.interestedSectors) || pref.interestedSectors.length === 0,
+    missingTeachingPreferences:
+      Boolean(pref?.interestedSectors?.includes('Education')) &&
+      (!pref?.teachingPreferences ||
+        !pref.teachingPreferences.subjects?.length ||
+        !pref.teachingPreferences.classGroups?.length ||
+        !pref.teachingPreferences.experienceLevel ||
+        !pref.teachingPreferences.preferredLanguages?.length),
     options: {
       categories: [...VOLUNTEERING_CATEGORIES],
       sectors: [...VOLUNTEERING_SECTORS],
+      sectorMin: STUDENT_SECTOR_MIN,
+      sectorMax: STUDENT_SECTOR_MAX,
+      teachingSubjects: [...TEACHING_SUBJECTS],
+      teachingClassGroups: [...TEACHING_CLASS_GROUPS],
+      teachingExperienceLevels: TEACHING_EXPERIENCE_LEVELS.map((value) => ({
+        value,
+        label: TEACHING_EXPERIENCE_LABELS[value],
+      })),
+      teachingLanguages: [...TEACHING_LANGUAGES],
       daysOfWeek: [...DAYS_OF_WEEK],
       timingSlots: [...TIMING_SLOTS],
       volunteeringModes: [...VOLUNTEERING_MODES],
@@ -325,8 +383,22 @@ export async function updateStudentPreferences(
     updatedFields.push('preferredCategories');
   }
 
-  if ('interestedSectors' in payload) {
-    const interestsCheck = validateStudentInterestsInput(payload.interestedSectors);
+  if ('interestedSectors' in payload || 'sectorOtherDescription' in payload) {
+    const nextRawSectors =
+      'interestedSectors' in payload
+        ? payload.interestedSectors
+        : pref.interestedSectors || [];
+    const nextRawOther =
+      'sectorOtherDescription' in payload
+        ? payload.sectorOtherDescription
+        : pref.sectorOtherDescription;
+    // Allow legacy non-sector updates without forcing sector edits; whenever sectors ARE sent, enforce 1–4.
+    const enforceRequired = 'interestedSectors' in payload;
+    const interestsCheck = validateMandatoryStudentSectorsInput(
+      nextRawSectors,
+      nextRawOther,
+      {required: enforceRequired}
+    );
     if (!interestsCheck.ok) {
       res.status(400).json({
         success: false,
@@ -336,7 +408,59 @@ export async function updateStudentPreferences(
       return;
     }
     pref.interestedSectors = interestsCheck.interests;
+    pref.sectorOtherDescription = interestsCheck.sectorOtherDescription;
     updatedFields.push('interestedSectors');
+  }
+
+  // Education-specific teaching preferences (mandatory when Education is active and sectors/teaching are updated).
+  // Historical teachingPreferences are preserved safely if Education is later removed!
+  if ('teachingPreferences' in payload || 'interestedSectors' in payload) {
+    const currentSectors = pref.interestedSectors || [];
+    const hasEducation = currentSectors.includes('Education');
+    const teachingProvided = 'teachingPreferences' in payload;
+    if (teachingProvided || hasEducation) {
+      const candidateTeaching = teachingProvided
+        ? payload.teachingPreferences
+        : pref.teachingPreferences;
+      const teachingCheck = validateTeachingPreferencesInput(candidateTeaching, {
+        required: hasEducation,
+      });
+      if (!teachingCheck.ok) {
+        res.status(400).json({
+          success: false,
+          code: 'INVALID_TEACHING_PREFERENCES',
+          error: teachingCheck.error,
+        });
+        return;
+      }
+      const hadExistingDetails = Boolean(
+        pref.teachingPreferences?.additionalDetails &&
+          pref.teachingPreferences.additionalDetails !==
+            teachingCheck.value.additionalDetails
+      );
+      const existingReview =
+        pref.teachingPreferences?.reviewStatus === 'reviewed' && hadExistingDetails
+          ? 'pending_review'
+          : pref.teachingPreferences?.reviewStatus || 'none';
+      const hasNewData =
+        teachingCheck.value.subjects.length > 0 ||
+        teachingCheck.value.classGroups.length > 0 ||
+        Boolean(teachingCheck.value.experienceLevel) ||
+        teachingCheck.value.preferredLanguages.length > 0 ||
+        Boolean(teachingCheck.value.additionalDetails);
+
+      if (hasEducation || (teachingProvided && hasNewData)) {
+        pref.teachingPreferences = {
+          ...teachingCheck.value,
+          selfDeclared: true,
+          reviewStatus: existingReview,
+          updatedAt: new Date(),
+        };
+        if (teachingProvided) {
+          updatedFields.push('teachingPreferences');
+        }
+      }
+    }
   }
 
   if ('skills' in payload) {

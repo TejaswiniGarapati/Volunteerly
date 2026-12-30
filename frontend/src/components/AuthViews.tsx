@@ -9,6 +9,11 @@ import {
 } from '../services/api';
 import {SectorInterestPicker} from './SectorInterestPicker';
 import {
+  EMPTY_TEACHING_PREFERENCES,
+  TeachingPreferencesFields,
+} from './TeachingPreferencesFields';
+import {type TeachingPreferencesDto} from '../utils/volunteeringSectors';
+import {
   MONTH_NAMES,
   buildGraduationYearOptions,
   type VolunteeringSector,
@@ -275,6 +280,10 @@ export function RegistrationPortal() {
   const [graduationMonth, setGraduationMonth] = useState('');
   const [graduationYear, setGraduationYear] = useState('');
   const [interestedSectors, setInterestedSectors] = useState<VolunteeringSector[]>([]);
+  const [sectorOtherDescription, setSectorOtherDescription] = useState('');
+  const [teachingPreferences, setTeachingPreferences] = useState<TeachingPreferencesDto>({
+    ...EMPTY_TEACHING_PREFERENCES,
+  });
 
   // NGO fields
   const [organizationName, setOrganizationName] = useState('');
@@ -412,6 +421,34 @@ export function RegistrationPortal() {
       return;
     }
 
+    if (interestedSectors.length < 1 || interestedSectors.length > 4) {
+      setError('Please select between 1 and 4 volunteering sectors.');
+      return;
+    }
+    if (interestedSectors.includes('Other') && sectorOtherDescription.trim().length < 3) {
+      setError('Please provide a short description (at least 3 characters) for "Other" sector.');
+      return;
+    }
+    const hasEducation = interestedSectors.includes('Education');
+    if (hasEducation) {
+      if (teachingPreferences.subjects.length === 0) {
+        setError('Please select at least one subject you can teach.');
+        return;
+      }
+      if (teachingPreferences.classGroups.length === 0) {
+        setError('Please select at least one class or age group you can teach.');
+        return;
+      }
+      if (!teachingPreferences.experienceLevel) {
+        setError('Please select your teaching experience level (beginners are welcome).');
+        return;
+      }
+      if (teachingPreferences.preferredLanguages.length === 0) {
+        setError('Please select at least one preferred teaching language.');
+        return;
+      }
+    }
+
     const fd = new FormData();
     fd.append('fullName', fullName);
     fd.append('email', studentEmail);
@@ -421,8 +458,12 @@ export function RegistrationPortal() {
     fd.append('yearOfStudy', yearOfStudy);
     fd.append('graduationMonth', graduationMonth);
     fd.append('graduationYear', graduationYear);
-    if (interestedSectors.length > 0) {
-      fd.append('interestedSectors', JSON.stringify(interestedSectors));
+    fd.append('interestedSectors', JSON.stringify(interestedSectors));
+    if (interestedSectors.includes('Other')) {
+      fd.append('sectorOtherDescription', sectorOtherDescription.trim());
+    }
+    if (hasEducation) {
+      fd.append('teachingPreferences', JSON.stringify(teachingPreferences));
     }
     fd.append('studentRollNumber', studentRollNumber);
     fd.append('docType', studentDocType);
@@ -783,13 +824,25 @@ export function RegistrationPortal() {
               ))}
             </select>
           </div>
-          <div className="md:col-span-2 rounded-xl border border-border-subtle bg-canvas/60 p-4">
+          <div className="md:col-span-2 rounded-xl border border-border-subtle bg-canvas/60 p-4 space-y-4">
             <SectorInterestPicker
               selected={interestedSectors}
               onChange={setInterestedSectors}
-              label="Select Your Volunteering Interests (Optional)"
-              helperText="Pick the sectors you care about to get notified when matching events open. You can update these anytime in your profile."
+              label="Select Your Volunteering Sectors"
+              helperText="Mandatory: select between 1 and 4 sectors. These power personalized event and ongoing programme alerts. You can update them anytime in your profile."
+              minSelected={1}
+              maxSelected={4}
+              required
+              otherDescription={sectorOtherDescription}
+              onOtherDescriptionChange={setSectorOtherDescription}
             />
+            {interestedSectors.includes('Education') && (
+              <TeachingPreferencesFields
+                value={teachingPreferences}
+                onChange={setTeachingPreferences}
+                required
+              />
+            )}
           </div>
           <div className="md:col-span-2 space-y-1.5">
             <label className="block text-xs font-medium text-ink-primary">

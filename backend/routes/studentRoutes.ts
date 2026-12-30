@@ -61,6 +61,14 @@ import {
   preferenceUpdateLimiter,
 } from '../middleware/rateLimit.ts';
 import {uploadProfileImage} from '../middleware/upload.ts';
+import {
+  applyToProgramme,
+  getStudentProgrammeScheduleAndAttendance,
+  listStudentProgrammes,
+  reportSafeguardingIncident,
+  scanStudentProgrammeQr,
+  withdrawProgrammeApplication,
+} from '../controllers/programmeController.ts';
 
 const studentRouter = Router();
 
@@ -164,6 +172,23 @@ studentRouter.post(
 studentRouter.get('/effectiveness', asyncHandler(getMyEffectivenessProfile));
 studentRouter.post('/effectiveness/dispute', asyncHandler(createMyEffectivenessDispute));
 studentRouter.get('/nearby-events', asyncHandler(listStudentNearbyEvents));
+
+// Ongoing Volunteering Programmes
+studentRouter.get('/programmes', asyncHandler(listStudentProgrammes));
+studentRouter.get(
+  '/programmes/my-schedule',
+  asyncHandler(getStudentProgrammeScheduleAndAttendance)
+);
+studentRouter.post('/programmes/:programmeId/apply', asyncHandler(applyToProgramme));
+studentRouter.patch(
+  '/programme-applications/:applicationId/withdraw',
+  asyncHandler(withdrawProgrammeApplication)
+);
+studentRouter.post('/programmes/qr-scan', asyncHandler(scanStudentProgrammeQr));
+studentRouter.post(
+  '/programmes/:programmeId/incidents',
+  asyncHandler(reportSafeguardingIncident)
+);
 
 export default studentRouter;
 
