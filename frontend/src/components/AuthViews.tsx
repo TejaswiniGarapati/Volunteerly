@@ -7,6 +7,12 @@ import {
   registerStudent,
   resubmitDocuments,
 } from '../services/api';
+import {SectorInterestPicker} from './SectorInterestPicker';
+import {
+  MONTH_NAMES,
+  buildGraduationYearOptions,
+  type VolunteeringSector,
+} from '../utils/volunteeringSectors';
 
 export function SignInPanel({
   onSwitchToRegister,
@@ -266,6 +272,9 @@ export function RegistrationPortal() {
   const [studentIdentityConsent, setStudentIdentityConsent] = useState(false);
   const [skills, setSkills] = useState('');
   const [bio, setBio] = useState('');
+  const [graduationMonth, setGraduationMonth] = useState('');
+  const [graduationYear, setGraduationYear] = useState('');
+  const [interestedSectors, setInterestedSectors] = useState<VolunteeringSector[]>([]);
 
   // NGO fields
   const [organizationName, setOrganizationName] = useState('');
@@ -398,6 +407,11 @@ export function RegistrationPortal() {
       return;
     }
 
+    if (!graduationMonth || !graduationYear) {
+      setError('Please select both your Graduation Month and Graduation Year.');
+      return;
+    }
+
     const fd = new FormData();
     fd.append('fullName', fullName);
     fd.append('email', studentEmail);
@@ -405,6 +419,11 @@ export function RegistrationPortal() {
     fd.append('institution', institution);
     fd.append('department', department);
     fd.append('yearOfStudy', yearOfStudy);
+    fd.append('graduationMonth', graduationMonth);
+    fd.append('graduationYear', graduationYear);
+    if (interestedSectors.length > 0) {
+      fd.append('interestedSectors', JSON.stringify(interestedSectors));
+    }
     fd.append('studentRollNumber', studentRollNumber);
     fd.append('docType', studentDocType);
     fd.append('academicDocType', studentDocType);
@@ -727,6 +746,50 @@ export function RegistrationPortal() {
               <option value="college_id_card">College ID Card</option>
               <option value="bonafide_certificate">Bonafide Certificate</option>
             </select>
+          </div>
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-ink-primary">
+              Graduation Month *
+            </label>
+            <select
+              required
+              value={graduationMonth}
+              onChange={(e) => setGraduationMonth(e.target.value)}
+              className="w-full rounded-lg border border-border-subtle bg-canvas px-3.5 py-2 text-sm focus:outline-none focus:border-sage"
+            >
+              <option value="">Select month</option>
+              {MONTH_NAMES.map((m, idx) => (
+                <option key={m} value={String(idx + 1)}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-ink-primary">
+              Graduation Year *
+            </label>
+            <select
+              required
+              value={graduationYear}
+              onChange={(e) => setGraduationYear(e.target.value)}
+              className="w-full rounded-lg border border-border-subtle bg-canvas px-3.5 py-2 text-sm focus:outline-none focus:border-sage"
+            >
+              <option value="">Select year</option>
+              {buildGraduationYearOptions().map((y) => (
+                <option key={y} value={String(y)}>
+                  {y}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="md:col-span-2 rounded-xl border border-border-subtle bg-canvas/60 p-4">
+            <SectorInterestPicker
+              selected={interestedSectors}
+              onChange={setInterestedSectors}
+              label="Select Your Volunteering Interests (Optional)"
+              helperText="Pick the sectors you care about to get notified when matching events open. You can update these anytime in your profile."
+            />
           </div>
           <div className="md:col-span-2 space-y-1.5">
             <label className="block text-xs font-medium text-ink-primary">

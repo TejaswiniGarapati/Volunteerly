@@ -5,6 +5,12 @@ import {
   type MatchingConfig,
   type TimingSlot,
 } from '../utils/engagementConstants.ts';
+import {
+  OTHER_SECTOR_MAX_LENGTH,
+  VOLUNTEERING_SECTORS,
+  type SectorClassificationStatus,
+  type VolunteeringSector,
+} from '../utils/volunteeringSectors.ts';
 
 export type CreditAwardMode = 'per_event' | 'per_hour';
 export type EventStatus =
@@ -65,6 +71,20 @@ export interface IEvent extends Document {
   title: string;
   description: string;
   category: string;
+  sector?: VolunteeringSector | null;
+  sectorOtherDescription?: string | null;
+  sectorClassificationStatus?: SectorClassificationStatus;
+  sectorChangeHistory?: Array<{
+    previousSector: string | null;
+    previousOtherDescription: string | null;
+    newSector: string | null;
+    newOtherDescription: string | null;
+    changedByUserId?: mongoose.Types.ObjectId | null;
+    changedByRole: 'ngo' | 'admin';
+    note?: string;
+    changedAt: Date;
+  }>;
+  interestNotificationsSentAt?: Date | null;
   location: string;
   isRemote: boolean;
   startDate: Date;
@@ -175,6 +195,62 @@ const eventSchema = new Schema<IEvent>(
       required: [true, 'Event category is required.'],
       trim: true,
       index: true,
+    },
+    sector: {
+      type: String,
+      enum: [...VOLUNTEERING_SECTORS, null],
+      default: null,
+    },
+    sectorOtherDescription: {
+      type: String,
+      default: null,
+      trim: true,
+      maxlength: OTHER_SECTOR_MAX_LENGTH,
+    },
+    sectorClassificationStatus: {
+      type: String,
+      enum: ['classified', 'requires_classification'],
+      default: 'requires_classification',
+    },
+    sectorChangeHistory: {
+      type: [
+        new Schema(
+          {
+            previousSector: {type: String, default: null, trim: true, maxlength: 80},
+            previousOtherDescription: {
+              type: String,
+              default: null,
+              trim: true,
+              maxlength: OTHER_SECTOR_MAX_LENGTH,
+            },
+            newSector: {type: String, default: null, trim: true, maxlength: 80},
+            newOtherDescription: {
+              type: String,
+              default: null,
+              trim: true,
+              maxlength: OTHER_SECTOR_MAX_LENGTH,
+            },
+            changedByUserId: {
+              type: Schema.Types.ObjectId,
+              ref: 'User',
+              default: null,
+            },
+            changedByRole: {
+              type: String,
+              enum: ['ngo', 'admin'],
+              default: 'ngo',
+            },
+            note: {type: String, default: '', trim: true, maxlength: 400},
+            changedAt: {type: Date, default: Date.now},
+          },
+          {_id: false}
+        ),
+      ],
+      default: [],
+    },
+    interestNotificationsSentAt: {
+      type: Date,
+      default: null,
     },
     location: {
       type: String,
@@ -567,6 +643,15 @@ eventSchema.pre('validate', function () {
       this.invalidate('matchingConfig', configCheck.error || 'Invalid matchingConfig.');
     }
   }
+  if (this.sector) {
+    this.sectorClassificationStatus = 'classified';
+    if (this.sector !== 'Other') {
+      this.sectorOtherDescription = null;
+    }
+  } else {
+    this.sectorClassificationStatus = 'requires_classification';
+    this.sectorOtherDescription = null;
+  }
   if (this.status === 'published' && !this.publishedAt) {
     this.publishedAt = new Date();
   }
@@ -575,6 +660,8 @@ eventSchema.pre('validate', function () {
 eventSchema.index({status: 1, startDate: 1});
 eventSchema.index({ngoUserId: 1, status: 1, startDate: -1});
 eventSchema.index({status: 1, category: 1, startDate: 1});
+eventSchema.index({status: 1, sector: 1, startDate: 1});
+eventSchema.index({sectorClassificationStatus: 1, status: 1});
 eventSchema.index({status: 1, isRemote: 1, startDate: 1});
 eventSchema.index({status: 1, isRecruitingShortage: 1, registrationDeadline: 1});
 eventSchema.index({status: 1, recruitmentStatus: 1, applicationCloseAt: 1});

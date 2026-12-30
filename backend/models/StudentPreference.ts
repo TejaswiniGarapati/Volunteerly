@@ -15,6 +15,10 @@ import {
   type VolunteeringCategory,
   type VolunteeringMode,
 } from '../utils/engagementConstants.ts';
+import {
+  VOLUNTEERING_SECTORS,
+  type VolunteeringSector,
+} from '../utils/volunteeringSectors.ts';
 
 export interface INotificationPreferences {
   frequency: NotificationFrequency;
@@ -23,6 +27,7 @@ export interface INotificationPreferences {
   pushEnabled?: boolean;
   nearbyEventsEnabled?: boolean;
   nearbyRadiusKm?: number;
+  opportunityNotificationsEnabled?: boolean;
   mutedCategories?: string[];
   quietHours: QuietHoursConfig;
 }
@@ -30,6 +35,7 @@ export interface INotificationPreferences {
 export interface IStudentPreference extends Document {
   studentUserId: mongoose.Types.ObjectId;
   preferredCategories: VolunteeringCategory[];
+  interestedSectors: VolunteeringSector[];
   skills: string[];
   qualifications: string[];
   preferredLocations: string[];
@@ -108,6 +114,10 @@ const notificationPreferencesSchema = new Schema<INotificationPreferences>(
       min: 1,
       max: 500,
     },
+    opportunityNotificationsEnabled: {
+      type: Boolean,
+      default: true,
+    },
     mutedCategories: {
       type: [String],
       default: [],
@@ -135,6 +145,16 @@ const studentPreferenceSchema = new Schema<IStudentPreference>(
       validate: {
         validator: (items: string[]) => Array.isArray(items) && items.length <= 10,
         message: 'Cannot select more than 10 volunteering categories.',
+      },
+    },
+    interestedSectors: {
+      type: [String],
+      enum: VOLUNTEERING_SECTORS,
+      default: [],
+      validate: {
+        validator: (items: string[]) =>
+          Array.isArray(items) && items.length <= VOLUNTEERING_SECTORS.length,
+        message: `Cannot select more than ${VOLUNTEERING_SECTORS.length} volunteering sectors.`,
       },
     },
     skills: {
@@ -212,6 +232,7 @@ const studentPreferenceSchema = new Schema<IStudentPreference>(
         frequency: 'immediate',
         pausePromotional: false,
         emailEnabled: true,
+        opportunityNotificationsEnabled: true,
         quietHours: {...DEFAULT_QUIET_HOURS},
       }),
     },
@@ -271,6 +292,7 @@ studentPreferenceSchema.pre('validate', function () {
 });
 
 studentPreferenceSchema.index({preferredCategories: 1});
+studentPreferenceSchema.index({interestedSectors: 1});
 studentPreferenceSchema.index({preferredLocations: 1});
 studentPreferenceSchema.index({'notificationPreferences.frequency': 1});
 

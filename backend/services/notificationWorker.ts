@@ -18,6 +18,7 @@ import {
   recoverStuckAutomationJobs,
   runEventLifecycleEngineTick,
 } from './lifecycleEngineService.ts';
+import {runDailyGraduationClassificationJob} from './graduationClassificationService.ts';
 
 export const DEFAULT_BATCH_SIZE = 10;
 export const DEFAULT_MIN_SEND_DELAY_MS = 150;
@@ -456,7 +457,15 @@ export function startNotificationWorker(options: {
   // Immediate startup recovery for interrupted jobs across Render restarts/sleep
   recoverStuckNotificationJobs().catch(() => undefined);
   recoverStuckAutomationJobs()
-    .then(() => runEventLifecycleEngineTick({triggerSource: 'startup'}))
+    .then(() =>
+      Promise.all([
+        runEventLifecycleEngineTick({triggerSource: 'startup'}),
+        runDailyGraduationClassificationJob({
+          triggerSource: 'startup',
+          respectNextRunAt: true,
+        }),
+      ])
+    )
     .catch(() => undefined);
 
   const intervalMs = options.intervalMs ?? DEFAULT_WORKER_INTERVAL_MS;
@@ -480,6 +489,10 @@ export function startNotificationWorker(options: {
       generatePendingDigests({frequency: 'daily'}),
       generatePendingDigests({frequency: 'weekly'}),
       runEventLifecycleEngineTick({triggerSource: 'interval'}),
+      runDailyGraduationClassificationJob({
+        triggerSource: 'interval',
+        respectNextRunAt: true,
+      }),
     ])
       .catch(() => undefined)
       .finally(() => {

@@ -46,6 +46,11 @@ import {
   type VolunteeringMode,
 } from '../utils/engagementConstants.ts';
 import {
+  VOLUNTEERING_SECTORS,
+  validateStudentInterestsInput,
+  type VolunteeringSector,
+} from '../utils/volunteeringSectors.ts';
+import {
   OFFLINE_EXTENSION_DAYS,
   addCalendarDaysInTimezone,
   normalizeEventTimezone,
@@ -90,6 +95,7 @@ function serializeAffinities(
 function buildDefaultPreferencePayload() {
   return {
     preferredCategories: [] as VolunteeringCategory[],
+    interestedSectors: [] as VolunteeringSector[],
     skills: [] as string[],
     qualifications: [] as string[],
     preferredLocations: [] as string[],
@@ -105,6 +111,7 @@ function buildDefaultPreferencePayload() {
       frequency: 'immediate' as NotificationFrequency,
       pausePromotional: false,
       emailEnabled: true,
+      opportunityNotificationsEnabled: true,
       quietHours: {...DEFAULT_QUIET_HOURS},
     },
     resetAt: null as Date | null,
@@ -115,6 +122,7 @@ function buildDefaultPreferencePayload() {
 function serializePreferenceResponse(
   pref: {
     preferredCategories?: VolunteeringCategory[];
+    interestedSectors?: VolunteeringSector[];
     skills?: string[];
     qualifications?: string[];
     preferredLocations?: string[];
@@ -130,6 +138,7 @@ function serializePreferenceResponse(
       frequency: NotificationFrequency;
       pausePromotional: boolean;
       emailEnabled: boolean;
+      opportunityNotificationsEnabled?: boolean;
       quietHours: {
         enabled: boolean;
         startHour: number;
@@ -149,6 +158,7 @@ function serializePreferenceResponse(
     preferences: pref
       ? {
           preferredCategories: pref.preferredCategories || [],
+          interestedSectors: pref.interestedSectors || [],
           skills: pref.skills || [],
           qualifications: pref.qualifications || [],
           preferredLocations: pref.preferredLocations || [],
@@ -164,6 +174,8 @@ function serializePreferenceResponse(
             frequency: pref.notificationPreferences?.frequency || 'immediate',
             pausePromotional: Boolean(pref.notificationPreferences?.pausePromotional),
             emailEnabled: pref.notificationPreferences?.emailEnabled !== false,
+            opportunityNotificationsEnabled:
+              pref.notificationPreferences?.opportunityNotificationsEnabled !== false,
             quietHours: {
               enabled: Boolean(pref.notificationPreferences?.quietHours?.enabled),
               startHour:
@@ -186,6 +198,7 @@ function serializePreferenceResponse(
     profileSkills,
     options: {
       categories: [...VOLUNTEERING_CATEGORIES],
+      sectors: [...VOLUNTEERING_SECTORS],
       daysOfWeek: [...DAYS_OF_WEEK],
       timingSlots: [...TIMING_SLOTS],
       volunteeringModes: [...VOLUNTEERING_MODES],
@@ -312,6 +325,20 @@ export async function updateStudentPreferences(
     updatedFields.push('preferredCategories');
   }
 
+  if ('interestedSectors' in payload) {
+    const interestsCheck = validateStudentInterestsInput(payload.interestedSectors);
+    if (!interestsCheck.ok) {
+      res.status(400).json({
+        success: false,
+        code: 'INVALID_INTERESTED_SECTORS',
+        error: interestsCheck.error,
+      });
+      return;
+    }
+    pref.interestedSectors = interestsCheck.interests;
+    updatedFields.push('interestedSectors');
+  }
+
   if ('skills' in payload) {
     pref.skills = normalizeStringList(payload.skills, {maxItems: 30, maxLength: 50});
     updatedFields.push('skills');
@@ -423,6 +450,16 @@ export async function updateStudentPreferences(
         return;
       }
       currentNp.emailEnabled = npObj.emailEnabled;
+    }
+    if ('opportunityNotificationsEnabled' in npObj) {
+      if (typeof npObj.opportunityNotificationsEnabled !== 'boolean') {
+        res.status(400).json({
+          success: false,
+          error: 'notificationPreferences.opportunityNotificationsEnabled must be a boolean.',
+        });
+        return;
+      }
+      currentNp.opportunityNotificationsEnabled = npObj.opportunityNotificationsEnabled;
     }
     if ('quietHours' in npObj) {
       const qh = npObj.quietHours;

@@ -27,7 +27,13 @@ import {
   StudentProfile,
   type StudentDocType,
 } from '../models/StudentProfile.ts';
+import {StudentPreference} from '../models/StudentPreference.ts';
 import {User, type IUser} from '../models/User.ts';
+import {
+  computeEducationClassification,
+  validateGraduationInput,
+} from '../utils/graduationClassification.ts';
+import {validateStudentInterestsInput} from '../utils/volunteeringSectors.ts';
 import {VerificationLog} from '../models/VerificationLog.ts';
 import {
   hashOpaqueToken,
@@ -367,6 +373,52 @@ export async function registerStudent(req: Request, res: Response): Promise<void
 
   const bio = optionalPlainString(req.body?.bio);
 
+  // Validate graduation month & year (optional during API-compat tests if omitted, required on UI registration)
+  const graduationCheck = validateGraduationInput(
+    req.body?.graduationMonth,
+    req.body?.graduationYear,
+    {required: false}
+  );
+  if (!graduationCheck.ok) {
+    res.status(400).json({
+      success: false,
+      code: 'INVALID_GRADUATION_INFO',
+      error: graduationCheck.error,
+    });
+    return;
+  }
+
+  // Parse optional multi-select volunteering interests (JSON string or comma-separated or array)
+  let rawInterestsInput: unknown = req.body?.interestedSectors;
+  if (typeof rawInterestsInput === 'string') {
+    const trimmed = rawInterestsInput.trim();
+    if (!trimmed) {
+      rawInterestsInput = [];
+    } else if (trimmed.startsWith('[')) {
+      try {
+        rawInterestsInput = JSON.parse(trimmed);
+      } catch {
+        res.status(400).json({
+          success: false,
+          code: 'INVALID_INTERESTED_SECTORS',
+          error: 'Volunteering interests must be a valid list of predefined sectors.',
+        });
+        return;
+      }
+    } else {
+      rawInterestsInput = trimmed.split(',').map((s) => s.trim()).filter(Boolean);
+    }
+  }
+  const interestsCheck = validateStudentInterestsInput(rawInterestsInput);
+  if (!interestsCheck.ok) {
+    res.status(400).json({
+      success: false,
+      code: 'INVALID_INTERESTED_SECTORS',
+      error: interestsCheck.error,
+    });
+    return;
+  }
+
   const rawFieldCheck = validateNoRawAadhaarInFields([
     {label: 'full name', value: fullName},
     {label: 'college roll number', value: studentRollNumber},
@@ -453,6 +505,13 @@ export async function registerStudent(req: Request, res: Response): Promise<void
     });
 
     try {
+      const computedClassification = computeEducationClassification(
+        graduationCheck.graduationMonth,
+        graduationCheck.graduationYear,
+        now,
+        env.platformTimezone
+      );
+
       const profile = await StudentProfile.create({
         userId: user._id,
         fullName,
@@ -465,6 +524,28 @@ export async function registerStudent(req: Request, res: Response): Promise<void
         rollNumberNormalized,
         skills,
         bio,
+        graduationMonth: graduationCheck.graduationMonth,
+        graduationYear: graduationCheck.graduationYear,
+        educationClassification: computedClassification,
+        classificationUpdatedAt: now,
+        graduationReviewStatus: 'none',
+        graduationChangeHistory:
+          graduationCheck.graduationMonth && graduationCheck.graduationYear
+            ? [
+                {
+                  previousMonth: null,
+                  previousYear: null,
+                  newMonth: graduationCheck.graduationMonth,
+                  newYear: graduationCheck.graduationYear,
+                  previousClassification: 'pending_graduation_info',
+                  newClassification: computedClassification,
+                  changedByUserId: user._id,
+                  source: 'registration',
+                  note: 'Initial graduation timeline submitted during registration.',
+                  changedAt: now,
+                },
+              ]
+            : [],
         collegeVerificationStatus: 'pending',
         documents: uploadedAssets.map((asset) => ({
           docType: asset.docType,
@@ -480,6 +561,18 @@ export async function registerStudent(req: Request, res: Response): Promise<void
         })),
         totalCredits: 0,
       });
+
+      if (interestsCheck.interests.length > 0) {
+        await StudentPreference.findOneAndUpdate(
+          {studentUserId: user._id},
+          {
+            $set: {
+              interestedSectors: interestsCheck.interests,
+            },
+          },
+          {upsert: true, new: true}
+        );
+      }
 
       await AuditLog.create({
         actorUserId: user._id,
@@ -509,6 +602,10 @@ export async function registerStudent(req: Request, res: Response): Promise<void
           studentRollNumber: profile.studentRollNumber,
           documentsStored: profile.documents.length,
           identityMethod: identityMetaCheck.method,
+          graduationMonth: profile.graduationMonth ?? null,
+          graduationYear: profile.graduationYear ?? null,
+          educationClassification: profile.educationClassification || 'pending_graduation_info',
+          interestedSectors: interestsCheck.interests,
         },
       });
     } catch (profileErr) {

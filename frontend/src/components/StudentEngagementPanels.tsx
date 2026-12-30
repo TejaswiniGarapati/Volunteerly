@@ -38,6 +38,8 @@ import {
   type StudentPreferencesDto,
   type VolunteeringMode,
 } from '../services/api';
+import {SectorInterestPicker} from './SectorInterestPicker';
+import type {VolunteeringSector} from '../utils/volunteeringSectors';
 
 const DECLINE_REASON_OPTIONS: Array<{value: DeclineReason; label: string}> = [
   {value: 'date_timing_conflict', label: 'Date / timing conflict'},
@@ -939,6 +941,7 @@ export function InterestManagementSection({
   const [currentPrefs, setCurrentPrefs] = useState<StudentPreferencesDto | null>(null);
 
   const [categories, setCategories] = useState<string[]>([]);
+  const [interestedSectors, setInterestedSectors] = useState<VolunteeringSector[]>([]);
   const [skillsInput, setSkillsInput] = useState('');
   const [qualificationsInput, setQualificationsInput] = useState('');
   const [locationsInput, setLocationsInput] = useState('');
@@ -953,6 +956,7 @@ export function InterestManagementSection({
   const hydrate = (prefs: StudentPreferencesDto) => {
     setCurrentPrefs(prefs);
     setCategories(prefs.preferredCategories || []);
+    setInterestedSectors((prefs.interestedSectors || []) as VolunteeringSector[]);
     setSkillsInput((prefs.skills || []).join(', '));
     setQualificationsInput((prefs.qualifications || []).join(', '));
     setLocationsInput((prefs.preferredLocations || []).join(', '));
@@ -1003,6 +1007,7 @@ export function InterestManagementSection({
         : null;
       const res = await updateStudentPreferencesApi(token, {
         preferredCategories: categories,
+        interestedSectors,
         skills: splitTags(skillsInput),
         qualifications: splitTags(qualificationsInput),
         preferredLocations: splitTags(locationsInput),
@@ -1083,6 +1088,21 @@ export function InterestManagementSection({
             <div className="text-[11px] font-mono text-ink-secondary">
               Updated {formatDateShort(currentPrefs.updatedAt)}
             </div>
+          )}
+        </div>
+
+        {/* Predefined 11 Volunteering Sectors (single source of truth for event alerts) */}
+        <div className="rounded-xl border border-border-subtle bg-canvas/70 p-4 space-y-2.5">
+          <SectorInterestPicker
+            selected={interestedSectors}
+            onChange={setInterestedSectors}
+            label="Select Your Volunteering Interests"
+            helperText="Receive alerts ONLY when NGOs publish events matching your selected sectors."
+          />
+          {interestedSectors.length === 0 && (
+            <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+              You have not selected any volunteering sectors yet. Choose one or more above to get personalized event notifications — we never assume your interests.
+            </p>
           )}
         </div>
 
@@ -1393,6 +1413,7 @@ export function NotificationPreferencesSection({
   const [frequency, setFrequency] = useState<NotificationFrequency>('immediate');
   const [pausePromotional, setPausePromotional] = useState(false);
   const [emailEnabled, setEmailEnabled] = useState(true);
+  const [opportunityNotificationsEnabled, setOpportunityNotificationsEnabled] = useState(true);
   const [quietEnabled, setQuietEnabled] = useState(false);
   const [startHour, setStartHour] = useState(22);
   const [endHour, setEndHour] = useState(7);
@@ -1407,6 +1428,7 @@ export function NotificationPreferencesSection({
       setFrequency(np.frequency);
       setPausePromotional(np.pausePromotional);
       setEmailEnabled(np.emailEnabled);
+      setOpportunityNotificationsEnabled(np.opportunityNotificationsEnabled !== false);
       setQuietEnabled(np.quietHours.enabled);
       setStartHour(np.quietHours.startHour);
       setEndHour(np.quietHours.endHour);
@@ -1433,6 +1455,7 @@ export function NotificationPreferencesSection({
           frequency,
           pausePromotional,
           emailEnabled,
+          opportunityNotificationsEnabled,
           quietHours: {
             enabled: quietEnabled,
             startHour,
@@ -1527,6 +1550,23 @@ export function NotificationPreferencesSection({
             <div className="text-sm font-medium text-ink-primary">Email notifications</div>
             <div className="text-xs text-ink-secondary">
               Receive eligible invitations, digests, and reminders by email.
+            </div>
+          </div>
+        </label>
+
+        <label className="flex items-start gap-3 p-3.5 rounded-xl border border-border-subtle bg-canvas cursor-pointer">
+          <input
+            type="checkbox"
+            checked={opportunityNotificationsEnabled}
+            onChange={(e) => setOpportunityNotificationsEnabled(e.target.checked)}
+            className="mt-1 accent-sage"
+          />
+          <div>
+            <div className="text-sm font-medium text-ink-primary">
+              Volunteering opportunity notifications
+            </div>
+            <div className="text-xs text-ink-secondary">
+              Receive announcements when NGOs publish events matching your selected Volunteering Interests. Mandatory updates (security, registration decisions, waitlist, verification, tasks, attendance, certificates, and cancellations) always remain enabled.
             </div>
           </div>
         </label>

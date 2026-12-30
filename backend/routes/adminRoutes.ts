@@ -56,6 +56,13 @@ import {
   recordAdminTaskProofNote,
   streamAdminTaskProofImage,
 } from '../controllers/taskProofController.ts';
+import {
+  getAdminSmartRecruitmentAnalytics,
+  listAdminStudentClassifications,
+  reviewAdminStudentClassification,
+  triggerAdminGraduationClassificationJob,
+  updateAdminEventSector,
+} from '../controllers/smartRecruitmentAdminController.ts';
 import {getAdminHealthDiagnostics} from '../controllers/healthController.ts';
 import {
   getMcaDatasetImportDetail,
@@ -244,6 +251,26 @@ export function createAdminRouter(options?: {
     '/tasks/:taskId/proof-oversight-note',
     adminNotificationActionLimiter,
     asyncHandler(recordAdminTaskProofNote)
+  );
+  adminRouter.get('/classifications', asyncHandler(listAdminStudentClassifications));
+  adminRouter.patch(
+    '/classifications/:userId/review',
+    adminNotificationActionLimiter,
+    asyncHandler(reviewAdminStudentClassification)
+  );
+  adminRouter.post(
+    '/classifications/run',
+    adminNotificationActionLimiter,
+    asyncHandler(triggerAdminGraduationClassificationJob)
+  );
+  adminRouter.get(
+    '/smart-recruitment/analytics',
+    asyncHandler(getAdminSmartRecruitmentAnalytics)
+  );
+  adminRouter.patch(
+    '/events/:eventId/sector',
+    adminNotificationActionLimiter,
+    asyncHandler(updateAdminEventSector)
   );
 
   return adminRouter;

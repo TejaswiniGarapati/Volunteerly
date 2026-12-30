@@ -35,6 +35,7 @@ export interface ServerConfig {
     mcaResourceId: string;
   };
   automationCronSecret: string;
+  platformTimezone: string;
 }
 
 export const env: ServerConfig = {
@@ -70,6 +71,7 @@ export const env: ServerConfig = {
     mcaResourceId: process.env.DATA_GOV_IN_MCA_RESOURCE_ID?.trim() || '',
   },
   automationCronSecret: process.env.AUTOMATION_CRON_SECRET?.trim() || '',
+  platformTimezone: process.env.PLATFORM_TIMEZONE?.trim() || 'Asia/Kolkata',
 };
 
 export function getCertificateSigningSecretEnv(): string {

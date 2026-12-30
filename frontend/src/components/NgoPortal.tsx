@@ -33,6 +33,10 @@ import {
   TaskProofStatusBadge,
 } from './TaskProofComponents';
 import {NgoProfileEnhancements, NgoReliabilityCard} from './NgoEnhancementsPanel';
+import {
+  VOLUNTEERING_SECTORS,
+  getEducationClassificationMeta,
+} from '../utils/volunteeringSectors';
 import {NotificationCenterPanel} from './NotificationCenterPanel';
 import {
   ComplianceBanner,
@@ -250,6 +254,8 @@ export function NgoPortal({
   const [cTitle, setCTitle] = useState('');
   const [cDescription, setCDescription] = useState('');
   const [cCategory, setCCategory] = useState('Education');
+  const [cSector, setCSector] = useState('Education');
+  const [cSectorOther, setCSectorOther] = useState('');
   const [cLocation, setCLocation] = useState(ngoProfile?.city || '');
   const [cIsRemote, setCIsRemote] = useState(false);
   const [cDeadline, setCDeadline] = useState(defaults.deadline);
@@ -274,6 +280,8 @@ export function NgoPortal({
   const [eTitle, setETitle] = useState('');
   const [eDescription, setEDescription] = useState('');
   const [eCategory, setECategory] = useState('');
+  const [eSector, setESector] = useState('');
+  const [eSectorOther, setESectorOther] = useState('');
   const [eLocation, setELocation] = useState('');
   const [eIsRemote, setEIsRemote] = useState(false);
   const [eDeadline, setEDeadline] = useState('');
@@ -293,7 +301,13 @@ export function NgoPortal({
 
   // Applicants state
   const [regFilter, setRegFilter] = useState('');
+  const [regClassFilter, setRegClassFilter] = useState('');
   const [regPage, setRegPage] = useState(1);
+  const [regClassCounts, setRegClassCounts] = useState<{
+    student: number;
+    graduate: number;
+    pending_graduation_info: number;
+  } | null>(null);
   const [registrations, setRegistrations] = useState<NgoEventRegistrationDto[]>([]);
   const [regPagination, setRegPagination] = useState<PaginationDto | null>(null);
   const [regLoading, setRegLoading] = useState(false);
@@ -380,6 +394,8 @@ export function NgoPortal({
     setETitle(ev.title);
     setEDescription(ev.description);
     setECategory(ev.category);
+    setESector(ev.sector || '');
+    setESectorOther(ev.sectorOtherDescription || '');
     setELocation(ev.location);
     setEIsRemote(ev.isRemote);
     setEDeadline(toDatetimeLocalValue(ev.registrationDeadline));
@@ -418,10 +434,12 @@ export function NgoPortal({
       try {
         const res = await fetchNgoEventRegistrationsApi(token, evId, {
           status: regFilter,
+          classification: regClassFilter,
           page: regPage,
           limit: 20,
         });
         setRegistrations(res.registrations);
+        setRegClassCounts(res.classificationCounts || null);
         setRegPagination(res.pagination);
       } catch (err) {
         setBanner({
@@ -432,7 +450,7 @@ export function NgoPortal({
         setRegLoading(false);
       }
     },
-    [token, regFilter, regPage]
+    [token, regFilter, regClassFilter, regPage]
   );
 
   const loadTasksAndPool = useCallback(
@@ -660,6 +678,8 @@ export function NgoPortal({
         title: cTitle.trim(),
         description: cDescription.trim(),
         category: cCategory.trim(),
+        sector: cSector || null,
+        sectorOtherDescription: cSector === 'Other' ? cSectorOther.trim() : null,
         location: cLocation.trim(),
         isRemote: cIsRemote,
         startDate: new Date(cStartDate).toISOString(),
@@ -713,6 +733,8 @@ export function NgoPortal({
         title: eTitle.trim(),
         description: eDescription.trim(),
         category: eCategory.trim(),
+        sector: eSector || null,
+        sectorOtherDescription: eSector === 'Other' ? eSectorOther.trim() : null,
         location: eLocation.trim(),
         isRemote: eIsRemote,
         startDate: new Date(eStartDate).toISOString(),
@@ -1890,6 +1912,46 @@ export function NgoPortal({
                   />
                 </div>
                 <div>
+                  <label htmlFor="ce-sector" className="block text-xs font-medium mb-1">
+                    Volunteering Sector {cStatus === 'published' ? '*' : '(required to publish)'}
+                  </label>
+                  <select
+                    id="ce-sector"
+                    required={cStatus === 'published'}
+                    value={cSector}
+                    onChange={(e) => {
+                      setCSector(e.target.value);
+                      if (e.target.value !== 'Other') setCSectorOther('');
+                    }}
+                    className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
+                  >
+                    <option value="">Select Volunteering Sector</option>
+                    {VOLUNTEERING_SECTORS.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {cSector === 'Other' && (
+                  <div className="sm:col-span-2">
+                    <label htmlFor="ce-sector-other" className="block text-xs font-medium mb-1">
+                      Describe &quot;Other&quot; Sector *
+                    </label>
+                    <input
+                      id="ce-sector-other"
+                      type="text"
+                      required
+                      minLength={3}
+                      maxLength={160}
+                      value={cSectorOther}
+                      onChange={(e) => setCSectorOther(e.target.value)}
+                      placeholder="Briefly specify the volunteering sector..."
+                      className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
+                    />
+                  </div>
+                )}
+                <div>
                   <label htmlFor="ce-loc" className="block text-xs font-medium mb-1">
                     Location / Venue
                   </label>
@@ -2390,6 +2452,50 @@ export function NgoPortal({
                           />
                         </div>
                         <div>
+                          <label htmlFor="ee-sector" className="block text-xs font-medium mb-1">
+                            Volunteering Sector *
+                          </label>
+                          <select
+                            id="ee-sector"
+                            required={selectedEvent.status !== 'draft'}
+                            value={eSector}
+                            onChange={(e) => {
+                              setESector(e.target.value);
+                              if (e.target.value !== 'Other') setESectorOther('');
+                            }}
+                            className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg"
+                          >
+                            <option value="">Select Volunteering Sector</option>
+                            {VOLUNTEERING_SECTORS.map((s) => (
+                              <option key={s} value={s}>
+                                {s}
+                              </option>
+                            ))}
+                          </select>
+                          {!selectedEvent.sector && (
+                            <p className="text-[11px] text-amber-800 mt-1">
+                              This event requires sector classification for interest-based student notifications.
+                            </p>
+                          )}
+                        </div>
+                        {eSector === 'Other' && (
+                          <div className="sm:col-span-2">
+                            <label htmlFor="ee-sector-other" className="block text-xs font-medium mb-1">
+                              Describe &quot;Other&quot; Sector *
+                            </label>
+                            <input
+                              id="ee-sector-other"
+                              type="text"
+                              required
+                              minLength={3}
+                              maxLength={160}
+                              value={eSectorOther}
+                              onChange={(e) => setESectorOther(e.target.value)}
+                              className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg"
+                            />
+                          </div>
+                        )}
+                        <div>
                           <label htmlFor="ee-loc" className="block text-xs font-medium mb-1">
                             Location
                           </label>
@@ -2554,7 +2660,28 @@ export function NgoPortal({
                       <h2 className="text-base font-semibold text-ink-primary">
                         Volunteer Applicants
                       </h2>
-                      <div className="flex items-center gap-1 p-1 bg-surface-muted rounded-lg">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          aria-label="Filter applicants by education classification"
+                          value={regClassFilter}
+                          onChange={(e) => {
+                            setRegClassFilter(e.target.value);
+                            setRegPage(1);
+                          }}
+                          className="px-3 py-1.5 text-xs bg-surface border border-border-subtle rounded-lg"
+                        >
+                          <option value="">All Applicants</option>
+                          <option value="student">
+                            Students{regClassCounts ? ` (${regClassCounts.student})` : ''}
+                          </option>
+                          <option value="graduate">
+                            Graduates / Non-students{regClassCounts ? ` (${regClassCounts.graduate})` : ''}
+                          </option>
+                          <option value="pending_graduation_info">
+                            Graduation Info Pending{regClassCounts ? ` (${regClassCounts.pending_graduation_info})` : ''}
+                          </option>
+                        </select>
+                        <div className="flex items-center gap-1 p-1 bg-surface-muted rounded-lg">
                         {(
                           [
                             {value: '', label: 'All'},
@@ -2580,6 +2707,7 @@ export function NgoPortal({
                             {tab.label}
                           </button>
                         ))}
+                        </div>
                       </div>
                     </div>
 
@@ -2616,12 +2744,28 @@ export function NgoPortal({
                                     {reg.volunteer?.totalCredits ?? 0} total credits
                                   </span>
                                 </div>
-                                <div className="text-base font-semibold text-ink-primary">
-                                  {reg.volunteer?.fullName || 'Student Volunteer'}
+                                <div className="text-base font-semibold text-ink-primary flex flex-wrap items-center gap-2">
+                                  <span>{reg.volunteer?.fullName || 'Student Volunteer'}</span>
+                                  {reg.volunteer?.educationClassification && (() => {
+                                    const meta = getEducationClassificationMeta(
+                                      reg.volunteer.educationClassification
+                                    );
+                                    return (
+                                      <span
+                                        className={`px-2 py-0.5 text-[10px] font-semibold rounded border ${meta.className}`}
+                                      >
+                                        {meta.label}
+                                      </span>
+                                    );
+                                  })()}
                                 </div>
                                 <div className="text-xs text-ink-secondary">
                                   {reg.volunteer
-                                    ? `${reg.volunteer.institution} · ${reg.volunteer.department} · ${reg.volunteer.yearOfStudy}`
+                                    ? `${reg.volunteer.institution} · ${reg.volunteer.department} · ${reg.volunteer.yearOfStudy}${
+                                        reg.volunteer.graduationLabel && reg.volunteer.graduationLabel !== 'Not provided'
+                                          ? ` · Grad: ${reg.volunteer.graduationLabel}`
+                                          : ''
+                                      }`
                                     : 'Profile details'}
                                 </div>
                                 {reg.volunteer?.skills?.length ? (

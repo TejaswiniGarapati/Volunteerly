@@ -531,6 +531,7 @@ test('Phase 4: auto-invitations on publish prevent duplicates and skip ineligibl
         title: 'Community Literacy Bootcamp',
         description: 'Weekend mentoring program for school students.',
         category: 'Education',
+        sector: 'Education',
         location: 'Hyderabad',
         isRemote: false,
         startDate: '2027-06-05T09:00:00Z',

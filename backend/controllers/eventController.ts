@@ -40,6 +40,19 @@ import {
   computeApplicantSelectionScore,
   isOutdoorSafetyReadyForPublish,
 } from '../services/recruitmentService.ts';
+import {notifyStudentsMatchingEventSector} from '../services/sectorNotificationService.ts';
+import {env} from '../config/env.ts';
+import {
+  computeEducationClassification,
+  formatGraduationLabel,
+  getEducationClassificationDisplayLabel,
+  type EducationClassification,
+} from '../utils/graduationClassification.ts';
+import {buildRegistrationNotice} from '../utils/registrationMessages.ts';
+import {
+  formatEventSectorDisplay,
+  validateEventSectorInput,
+} from '../utils/volunteeringSectors.ts';
 import {
   OFFLINE_APPLICATION_WINDOW_DAYS,
   OFFLINE_MIN_ADVANCE_DAYS,
@@ -464,11 +477,94 @@ export async function getPublishedEventDetail(
       : null,
   ]);
 
+  const ngoName = ngo?.organizationName || 'the organizing NGO';
+  const now = new Date();
+  const effectiveCloseDate = new Date(
+    event.extendedApplicationCloseAt ||
+      event.applicationCloseAt ||
+      event.registrationDeadline
+  );
+  const overflowBuffer = Math.max(0, Number(event.overflowBuffer || 0));
+  const waitlistEnabled = event.waitlistEnabled !== false;
+  const activeApps = await Registration.countDocuments({
+    eventId: event._id,
+    status: {$in: ['pending', 'approved', 'waitlisted'] as unknown as RegistrationStatus[]},
+  });
+  const hardCap = event.maxVolunteers + overflowBuffer;
+  const isCapacityFull = event.registeredCount >= event.maxVolunteers;
+  const isHardCapReached =
+    overflowBuffer > 0 ? activeApps >= hardCap : isCapacityFull;
+
+  let registrationNotice = null;
+  if (myReg && (ACTIVE_REGISTRATION_STATUSES as readonly string[]).includes(String(myReg.status))) {
+    registrationNotice = buildRegistrationNotice({
+      code:
+        String(myReg.status) === 'waitlisted'
+          ? 'WAITLISTED'
+          : String(myReg.status) === 'approved' || String(myReg.status) === 'registered'
+            ? 'ALREADY_CONFIRMED'
+            : 'DUPLICATE',
+      eventTitle: event.title,
+      ngoName,
+      waitlistAvailable: waitlistEnabled,
+    });
+  } else if (event.status === 'cancelled') {
+    registrationNotice = buildRegistrationNotice({
+      code: 'EVENT_CANCELLED',
+      eventTitle: event.title,
+      ngoName,
+    });
+  } else if (
+    event.status === 'published' &&
+    event.applicationScheduleMode === 'enforced' &&
+    event.applicationOpenAt &&
+    now.getTime() < new Date(event.applicationOpenAt).getTime()
+  ) {
+    registrationNotice = buildRegistrationNotice({
+      code: 'APPLICATIONS_NOT_OPEN',
+      eventTitle: event.title,
+      ngoName,
+    });
+  } else if (
+    event.status === 'completed' ||
+    now.getTime() > effectiveCloseDate.getTime() ||
+    now.getTime() >= new Date(event.endDate).getTime()
+  ) {
+    registrationNotice = buildRegistrationNotice({
+      code: 'APPLICATIONS_CLOSED',
+      eventTitle: event.title,
+      ngoName,
+      deadlineDisplay: effectiveCloseDate.toISOString(),
+    });
+  } else if (isHardCapReached && overflowBuffer > 0) {
+    registrationNotice = buildRegistrationNotice({
+      code: 'WAITLIST_FULL',
+      eventTitle: event.title,
+      ngoName,
+    });
+  } else if (isCapacityFull && waitlistEnabled) {
+    registrationNotice = buildRegistrationNotice({
+      code: 'WAITLIST_AVAILABLE',
+      eventTitle: event.title,
+      ngoName,
+      waitlistAvailable: true,
+    });
+  } else if (isCapacityFull) {
+    registrationNotice = buildRegistrationNotice({
+      code: 'EVENT_FULL',
+      eventTitle: event.title,
+      ngoName,
+    });
+  }
+
   res.status(200).json({
     success: true,
     event: {
       ...event,
+      sectorDisplay: formatEventSectorDisplay(event.sector, event.sectorOtherDescription),
       spotsRemaining: Math.max(0, event.maxVolunteers - event.registeredCount),
+      waitlistAvailable: waitlistEnabled && !isHardCapReached,
+      registrationNotice,
       ngo: ngo
         ? {
             organizationName: ngo.organizationName,
@@ -510,9 +606,28 @@ export async function registerForEvent(
     return;
   }
 
+  const ngoProfile = await NgoProfile.findOne({userId: event.ngoUserId})
+    .select('organizationName')
+    .lean()
+    .catch(() => null);
+  const ngoName = ngoProfile?.organizationName || 'the organizing NGO';
+
   if (event.status !== 'published') {
+    const noticeCode =
+      event.status === 'cancelled'
+        ? 'EVENT_CANCELLED'
+        : event.status === 'completed'
+          ? 'APPLICATIONS_CLOSED'
+          : 'APPLICATIONS_NOT_OPEN';
+    const registrationNotice = buildRegistrationNotice({
+      code: noticeCode,
+      eventTitle: event.title,
+      ngoName,
+    });
     res.status(400).json({
       success: false,
+      code: noticeCode,
+      registrationNotice,
       error: `Registrations are only accepted for published events (current status: '${event.status}').`,
     });
     return;
@@ -524,10 +639,16 @@ export async function registerForEvent(
     event.applicationOpenAt &&
     now.getTime() < new Date(event.applicationOpenAt).getTime()
   ) {
+    const registrationNotice = buildRegistrationNotice({
+      code: 'APPLICATIONS_NOT_OPEN',
+      eventTitle: event.title,
+      ngoName,
+    });
     res.status(400).json({
       success: false,
       code: 'APPLICATIONS_NOT_OPEN',
       applicationOpenAt: event.applicationOpenAt,
+      registrationNotice,
       error: `Applications for this event open on ${new Date(event.applicationOpenAt).toUTCString()}.`,
     });
     return;
@@ -558,18 +679,33 @@ export async function registerForEvent(
         now,
       }).catch(() => undefined);
     }
+    const registrationNotice = buildRegistrationNotice({
+      code: 'APPLICATIONS_CLOSED',
+      eventTitle: event.title,
+      ngoName,
+      deadlineDisplay: effectiveCloseDate.toISOString(),
+    });
     res.status(400).json({
       success: false,
       code: 'APPLICATIONS_CLOSED',
       applicationCloseAt: effectiveCloseDate,
+      registrationNotice,
       error: 'The application deadline for this event has passed.',
     });
     return;
   }
 
   if (now.getTime() >= new Date(event.endDate).getTime()) {
+    const registrationNotice = buildRegistrationNotice({
+      code: 'APPLICATIONS_CLOSED',
+      eventTitle: event.title,
+      ngoName,
+      deadlineDisplay: effectiveCloseDate.toISOString(),
+    });
     res.status(400).json({
       success: false,
+      code: 'APPLICATIONS_CLOSED',
+      registrationNotice,
       error: 'Cannot register for an event that has already ended.',
     });
     return;
@@ -605,9 +741,18 @@ export async function registerForEvent(
         now,
       });
       if (!eligibility.eligibilityPassed) {
+        const registrationNotice = buildRegistrationNotice({
+          code: 'NOT_ELIGIBLE',
+          eventTitle: event.title,
+          ngoName,
+          customMessage:
+            eligibility.ineligibilityReasons[0] ||
+            'You do not meet the mandatory eligibility requirements for this event.',
+        });
         res.status(403).json({
           success: false,
           code: 'NOT_ELIGIBLE',
+          registrationNotice,
           error:
             eligibility.ineligibilityReasons[0] ||
             'You do not meet the mandatory eligibility requirements for this event.',
@@ -632,23 +777,39 @@ export async function registerForEvent(
   const waitlistAvailable = event.waitlistEnabled !== false;
 
   if (overflowBuffer > 0 && activeApplicationsCount >= hardApplicationCap) {
+    const registrationNotice = buildRegistrationNotice({
+      code: 'WAITLIST_FULL',
+      eventTitle: event.title,
+      ngoName,
+    });
     res.status(409).json({
       success: false,
       code: 'OVERFLOW_BUFFER_FULL',
       maxVolunteers: event.maxVolunteers,
       overflowBuffer,
       hardApplicationCap,
+      waitlistAvailable: false,
+      registrationNotice,
       error: `This event has reached its total application limit (${event.maxVolunteers} seats + ${overflowBuffer} overflow buffer = ${hardApplicationCap}).`,
     });
     return;
   }
 
   if (isCapacityFull && overflowBuffer === 0 && !(joinWaitlist && waitlistAvailable)) {
+    const registrationNotice = buildRegistrationNotice({
+      code: waitlistAvailable ? 'WAITLIST_AVAILABLE' : 'EVENT_FULL',
+      eventTitle: event.title,
+      ngoName,
+      waitlistAvailable,
+    });
     res.status(409).json({
       success: false,
       code: 'EVENT_FULL',
       waitlistAvailable,
-      error: 'This event has reached maximum approved volunteer capacity.',
+      registrationNotice,
+      error: waitlistAvailable
+        ? 'All primary volunteer slots are filled. You may join the waitlist instead.'
+        : 'This event has reached maximum approved volunteer capacity.',
     });
     return;
   }
@@ -678,8 +839,15 @@ export async function registerForEvent(
   if (existing) {
     const existingStatus = String(existing.status);
     if ((ACTIVE_REGISTRATION_STATUSES as readonly string[]).includes(existingStatus)) {
+      const registrationNotice = buildRegistrationNotice({
+        code: 'DUPLICATE',
+        eventTitle: event.title,
+        ngoName,
+      });
       res.status(409).json({
         success: false,
+        code: 'DUPLICATE_REGISTRATION',
+        registrationNotice,
         error: `You already have an active registration (status: '${normalizeRegistrationStatus(
           existingStatus
         )}') for this event.`,
@@ -768,10 +936,20 @@ export async function registerForEvent(
     now,
   });
 
+  const registrationNotice = buildRegistrationNotice({
+    code: shouldWaitlist ? 'WAITLISTED' : 'SUBMITTED',
+    eventTitle: event.title,
+    ngoName,
+    customMessage: shouldWaitlist
+      ? `All primary slots for ${event.title}, organized by ${ngoName}, are currently filled. You have been added to the waitlist at position #${waitlistPosition}. We will notify you immediately if a spot opens up.`
+      : undefined,
+  });
+
   res.status(201).json({
     success: true,
     waitlisted: shouldWaitlist,
     waitlistPosition: shouldWaitlist ? waitlistPosition : null,
+    registrationNotice,
     message: shouldWaitlist
       ? `Event is currently full. You have been added to the waitlist at position #${waitlistPosition}.`
       : 'Registration submitted and pending NGO approval.',
@@ -825,6 +1003,20 @@ export async function createNgoEvent(
     res.status(400).json({
       success: false,
       error: "Initial event status must be 'draft' or 'published'.",
+    });
+    return;
+  }
+
+  const sectorCheck = validateEventSectorInput(
+    body.sector,
+    body.sectorOtherDescription,
+    {required: requestedStatus === 'published'}
+  );
+  if (!sectorCheck.ok) {
+    res.status(400).json({
+      success: false,
+      code: 'INVALID_EVENT_SECTOR',
+      error: sectorCheck.error,
     });
     return;
   }
@@ -960,6 +1152,23 @@ export async function createNgoEvent(
     title,
     description,
     category,
+    sector: sectorCheck.sector,
+    sectorOtherDescription: sectorCheck.sectorOtherDescription,
+    sectorClassificationStatus: sectorCheck.sector ? 'classified' : 'requires_classification',
+    sectorChangeHistory: sectorCheck.sector
+      ? [
+          {
+            previousSector: null,
+            previousOtherDescription: null,
+            newSector: sectorCheck.sector,
+            newOtherDescription: sectorCheck.sectorOtherDescription,
+            changedByUserId: ngoUser._id,
+            changedByRole: 'ngo',
+            note: 'Initial sector selected during event creation.',
+            changedAt: now,
+          },
+        ]
+      : [],
     location,
     isRemote,
     startDate,
@@ -1055,6 +1264,11 @@ export async function createNgoEvent(
     } catch {
       // Do not break event creation in legacy mocked test environments
     }
+
+    await notifyStudentsMatchingEventSector(event, {
+      now,
+      reason: 'event_published',
+    }).catch(() => undefined);
   }
 
   res.status(201).json({
@@ -1234,6 +1448,52 @@ export async function updateNgoEvent(
   }
   if ('category' in body) {
     event.category = assertPlainString(body.category, 'Event category');
+  }
+  const prevSector = event.sector ?? null;
+  const prevSectorOther = event.sectorOtherDescription ?? null;
+  let sectorChanged = false;
+  if ('sector' in body || 'sectorOtherDescription' in body) {
+    const nextSectorRaw = 'sector' in body ? body.sector : event.sector;
+    const nextOtherRaw =
+      'sectorOtherDescription' in body
+        ? body.sectorOtherDescription
+        : event.sectorOtherDescription;
+    const sectorCheck = validateEventSectorInput(nextSectorRaw, nextOtherRaw, {
+      required: event.status === 'published' || event.status === 'ongoing',
+    });
+    if (!sectorCheck.ok) {
+      res.status(400).json({
+        success: false,
+        code: 'INVALID_EVENT_SECTOR',
+        error: sectorCheck.error,
+      });
+      return;
+    }
+    if (
+      sectorCheck.sector !== prevSector ||
+      (sectorCheck.sectorOtherDescription ?? null) !== prevSectorOther
+    ) {
+      event.sector = sectorCheck.sector;
+      event.sectorOtherDescription = sectorCheck.sectorOtherDescription;
+      event.sectorClassificationStatus = sectorCheck.sector
+        ? 'classified'
+        : 'requires_classification';
+      const history = Array.isArray(event.sectorChangeHistory)
+        ? [...event.sectorChangeHistory]
+        : [];
+      history.push({
+        previousSector: prevSector,
+        previousOtherDescription: prevSectorOther,
+        newSector: sectorCheck.sector,
+        newOtherDescription: sectorCheck.sectorOtherDescription,
+        changedByUserId: ngoUser._id,
+        changedByRole: 'ngo',
+        note: 'Sector updated by organizing NGO.',
+        changedAt: now,
+      });
+      event.sectorChangeHistory = history.slice(-25);
+      sectorChanged = true;
+    }
   }
   if ('location' in body) {
     event.location = assertPlainString(body.location, 'Event location');
@@ -1538,6 +1798,31 @@ export async function updateNgoEvent(
     }).catch(() => undefined);
   }
 
+  if (sectorChanged) {
+    await AuditLog.create({
+      actorUserId: ngoUser._id,
+      actorRole: 'ngo',
+      action: 'EVENT_SECTOR_UPDATED',
+      targetUserId: ngoUser._id,
+      details: {
+        eventId: String(event._id),
+        title: event.title,
+        previousSector: prevSector,
+        previousOtherDescription: prevSectorOther,
+        newSector: event.sector ?? null,
+        newOtherDescription: event.sectorOtherDescription ?? null,
+      },
+      ipAddress: req.ip || '',
+    }).catch(() => undefined);
+
+    if (event.status === 'published' && event.sector) {
+      await notifyStudentsMatchingEventSector(event, {
+        now,
+        reason: 'sector_updated',
+      }).catch(() => undefined);
+    }
+  }
+
   await AuditLog.create({
     actorUserId: ngoUser._id,
     actorRole: 'ngo',
@@ -1652,6 +1937,21 @@ async function transitionOwnedEvent(
   } else {
     const now = new Date();
     if (nextStatus === 'published') {
+      // Mandatory Volunteering Sector selection before publishing
+      const publishSectorCheck = validateEventSectorInput(
+        event.sector,
+        event.sectorOtherDescription,
+        {required: true}
+      );
+      if (!publishSectorCheck.ok) {
+        res.status(400).json({
+          success: false,
+          code: 'EVENT_SECTOR_REQUIRED',
+          error: publishSectorCheck.error,
+        });
+        return;
+      }
+
       // Strictly enforce scheduling rules for ALL newly published events (no legacy or exception bypass).
       const policy = validateEventSchedulePolicy({
         isRemote: Boolean(event.isRemote),
@@ -1753,6 +2053,10 @@ async function transitionOwnedEvent(
     await notifyNearbyEligibleStudentsForEvent(event, event.publishedAt || new Date()).catch(
       () => undefined
     );
+    await notifyStudentsMatchingEventSector(event, {
+      now: event.publishedAt || new Date(),
+      reason: 'event_published',
+    }).catch(() => undefined);
   } else if (nextStatus === 'completed') {
     await triggerPostEventCompletionHook(event._id).catch(() => undefined);
   }
@@ -1832,20 +2136,29 @@ export async function listNgoEventRegistrations(
     }
   }
 
-  const [total, registrations] = await Promise.all([
-    Registration.countDocuments(filter),
-    Registration.find(filter)
-      .sort({registeredAt: -1, createdAt: -1})
-      .skip(skip)
-      .limit(limit)
-      .lean(),
-  ]);
+  const classificationParam = optionalPlainString(req.query.classification);
+  if (
+    classificationParam &&
+    !['student', 'graduate', 'pending_graduation_info'].includes(classificationParam)
+  ) {
+    res.status(400).json({
+      success: false,
+      error: 'Invalid classification filter. Use student, graduate, or pending_graduation_info.',
+    });
+    return;
+  }
 
-  const studentIds = registrations.map((r) => r.studentUserId);
+  const allRegs = await Registration.find(filter)
+    .sort({registeredAt: -1, createdAt: -1})
+    .lean();
+
+  const studentIds = allRegs.map((r) => r.studentUserId);
   const [profiles, users] = await Promise.all([
     studentIds.length > 0
       ? StudentProfile.find({userId: {$in: studentIds}})
-          .select('userId fullName institution department yearOfStudy skills bio totalCredits')
+          .select(
+            'userId fullName institution department yearOfStudy skills bio totalCredits graduationMonth graduationYear educationClassification'
+          )
           .lean()
       : [],
     studentIds.length > 0
@@ -1857,11 +2170,20 @@ export async function listNgoEventRegistrations(
 
   const profileMap = new Map(profiles.map((p) => [String(p.userId), p]));
   const userMap = new Map(users.map((u) => [String(u._id), u]));
+  const evalNow = new Date();
 
-  const items = registrations.map((reg) => {
+  const enrichedAll = allRegs.map((reg) => {
     const profile = profileMap.get(String(reg.studentUserId)) || null;
     const u = userMap.get(String(reg.studentUserId)) || null;
     const rawStatus = String(reg.status);
+    const computedClassification: EducationClassification = profile
+      ? computeEducationClassification(
+          profile.graduationMonth ?? null,
+          profile.graduationYear ?? null,
+          evalNow,
+          env.platformTimezone
+        )
+      : 'pending_graduation_info';
 
     return {
       ...reg,
@@ -1878,14 +2200,45 @@ export async function listNgoEventRegistrations(
             skills: profile.skills,
             bio: profile.bio,
             totalCredits: profile.totalCredits,
+            graduationMonth: profile.graduationMonth ?? null,
+            graduationYear: profile.graduationYear ?? null,
+            graduationLabel: formatGraduationLabel(
+              profile.graduationMonth,
+              profile.graduationYear
+            ),
+            educationClassification: computedClassification,
+            educationClassificationLabel:
+              getEducationClassificationDisplayLabel(computedClassification),
           }
         : null,
     };
   });
 
+  const classificationCounts = {
+    student: 0,
+    graduate: 0,
+    pending_graduation_info: 0,
+  };
+  for (const row of enrichedAll) {
+    const key = row.volunteer?.educationClassification || 'pending_graduation_info';
+    classificationCounts[key] += 1;
+  }
+
+  const filtered = classificationParam
+    ? enrichedAll.filter(
+        (row) =>
+          (row.volunteer?.educationClassification || 'pending_graduation_info') ===
+          classificationParam
+      )
+    : enrichedAll;
+
+  const total = filtered.length;
+  const pagedItems = filtered.slice(skip, skip + limit);
+
   res.status(200).json({
     success: true,
-    registrations: items,
+    registrations: pagedItems,
+    classificationCounts,
     pagination: {
       page,
       limit,

@@ -25,6 +25,13 @@ import {
 import {assertPlainString, optionalPlainString} from '../utils/sanitize.ts';
 import {serializeTaskForClient} from '../utils/taskProofSerializer.ts';
 import {runOptionalTransaction} from '../utils/transaction.ts';
+import {env} from '../config/env.ts';
+import {
+  computeEducationClassification,
+  formatGraduationLabel,
+  getEducationClassificationDisplayLabel,
+  validateGraduationInput,
+} from '../utils/graduationClassification.ts';
 
 function parsePagination(query: Record<string, unknown>): {
   page: number;
@@ -102,6 +109,10 @@ const IMMUTABLE_STUDENT_PROFILE_FIELDS = [
   'collegeVerificationStatus',
   'collegeVerifiedAt',
   'profileImage',
+  'educationClassification',
+  'classificationUpdatedAt',
+  'graduationReviewStatus',
+  'graduationChangeHistory',
 ] as const;
 
 const ALLOWED_TASK_STATUSES = new Set<TaskStatus>([
@@ -155,6 +166,13 @@ export async function getStudentProfile(
     )
   );
 
+  const computedClassification = computeEducationClassification(
+    profile.graduationMonth ?? null,
+    profile.graduationYear ?? null,
+    new Date(),
+    env.platformTimezone
+  );
+
   res.status(200).json({
     success: true,
     user: {
@@ -166,6 +184,10 @@ export async function getStudentProfile(
     },
     profile: {
       ...profile,
+      educationClassification: computedClassification,
+      educationClassificationLabel: getEducationClassificationDisplayLabel(computedClassification),
+      graduationLabel: formatGraduationLabel(profile.graduationMonth, profile.graduationYear),
+      missingGraduationInfo: computedClassification === 'pending_graduation_info',
       totalCredits: ledgerBalance,
     },
     stats: {
@@ -232,11 +254,86 @@ export async function updateStudentProfile(
     updatedFields.push('bio');
   }
 
+  if ('graduationMonth' in body || 'graduationYear' in body) {
+    const nextMonthRaw =
+      'graduationMonth' in body ? body.graduationMonth : profile.graduationMonth;
+    const nextYearRaw =
+      'graduationYear' in body ? body.graduationYear : profile.graduationYear;
+    const gradCheck = validateGraduationInput(nextMonthRaw, nextYearRaw, {
+      required: true,
+    });
+    if (!gradCheck.ok) {
+      res.status(400).json({
+        success: false,
+        code: 'INVALID_GRADUATION_INFO',
+        error: gradCheck.error,
+      });
+      return;
+    }
+
+    const prevMonth = profile.graduationMonth ?? null;
+    const prevYear = profile.graduationYear ?? null;
+    const prevClassification = computeEducationClassification(
+      prevMonth,
+      prevYear,
+      new Date(),
+      env.platformTimezone
+    );
+    const nextClassification = computeEducationClassification(
+      gradCheck.graduationMonth,
+      gradCheck.graduationYear,
+      new Date(),
+      env.platformTimezone
+    );
+
+    const hasChanged =
+      prevMonth !== gradCheck.graduationMonth || prevYear !== gradCheck.graduationYear;
+
+    if (hasChanged) {
+      const now = new Date();
+      profile.graduationMonth = gradCheck.graduationMonth;
+      profile.graduationYear = gradCheck.graduationYear;
+      profile.educationClassification = nextClassification;
+      profile.classificationUpdatedAt = now;
+
+      // Flag for admin review when modifying previously verified graduation details
+      const wasVerifiedWithExistingInfo =
+        (user.status === 'approved' || profile.collegeVerificationStatus === 'verified') &&
+        prevMonth !== null &&
+        prevYear !== null;
+
+      if (wasVerifiedWithExistingInfo) {
+        profile.graduationReviewStatus = 'pending_review';
+      }
+
+      const history = Array.isArray(profile.graduationChangeHistory)
+        ? [...profile.graduationChangeHistory]
+        : [];
+      history.push({
+        previousMonth: prevMonth,
+        previousYear: prevYear,
+        newMonth: gradCheck.graduationMonth,
+        newYear: gradCheck.graduationYear,
+        previousClassification: prevClassification,
+        newClassification: nextClassification,
+        changedByUserId: user._id,
+        source: 'student_update',
+        note: wasVerifiedWithExistingInfo
+          ? 'Student modified previously recorded graduation timeline; flagged for admin review.'
+          : 'Student updated graduation timeline.',
+        changedAt: now,
+      });
+      profile.graduationChangeHistory = history.slice(-30);
+
+      updatedFields.push('graduationMonth', 'graduationYear');
+    }
+  }
+
   if (updatedFields.length === 0) {
     res.status(400).json({
       success: false,
       error:
-        'Provide at least one editable field to update: phone, department, yearOfStudy, skills, or bio.',
+        'Provide at least one editable field to update: phone, department, yearOfStudy, skills, bio, graduationMonth, or graduationYear.',
     });
     return;
   }

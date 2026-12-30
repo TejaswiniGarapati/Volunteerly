@@ -99,6 +99,13 @@ export interface StudentProfileDto {
   profileImage?: ProfileImageAssetDto | null;
   collegeVerificationStatus?: string;
   collegeVerifiedAt?: string | null;
+  graduationMonth?: number | null;
+  graduationYear?: number | null;
+  graduationLabel?: string;
+  educationClassification?: 'student' | 'graduate' | 'pending_graduation_info';
+  educationClassificationLabel?: string;
+  missingGraduationInfo?: boolean;
+  graduationReviewStatus?: 'none' | 'pending_review' | 'approved' | 'rejected';
 }
 
 export interface NgoAdditionalRegistrationsDto {
@@ -956,12 +963,17 @@ export interface EventDto {
   title: string;
   description: string;
   category: string;
+  sector?: string | null;
+  sectorOtherDescription?: string | null;
+  sectorDisplay?: string;
+  sectorClassificationStatus?: 'classified' | 'requires_classification';
   location: string;
   isRemote: boolean;
   startDate: string;
   endDate: string;
   registrationDeadline: string;
   maxVolunteers: number;
+  overflowBuffer?: number;
   minVolunteers?: number | null;
   waitlistEnabled?: boolean;
   registeredCount: number;
@@ -987,6 +999,8 @@ export interface EventDto {
 
 export interface DiscoveredEventDto extends EventDto {
   spotsRemaining: number;
+  waitlistAvailable?: boolean;
+  registrationNotice?: import('../utils/registrationMessages').RegistrationNotice | null;
   ngo: EventSummaryNgoDto | null;
   myRegistration: {
     _id: string;
@@ -1265,6 +1279,11 @@ export interface NgoEventRegistrationDto {
     skills: string[];
     bio: string;
     totalCredits: number;
+    graduationMonth?: number | null;
+    graduationYear?: number | null;
+    graduationLabel?: string;
+    educationClassification?: 'student' | 'graduate' | 'pending_graduation_info';
+    educationClassificationLabel?: string;
   } | null;
 }
 
@@ -1349,6 +1368,8 @@ export async function updateStudentProfileApi(
     yearOfStudy?: string;
     skills?: string[];
     bio?: string;
+    graduationMonth?: number | null;
+    graduationYear?: number | null;
   }
 ): Promise<{success: boolean; message: string; profile: StudentProfileDto}> {
   const res = await apiFetch('/api/student/profile', {
@@ -1418,8 +1439,15 @@ export async function fetchEventDetailApi(
 export async function registerForEventApi(
   token: string | null,
   eventId: string,
-  motivationNote: string
-): Promise<{success: boolean; message: string}> {
+  motivationNote: string,
+  options?: {joinWaitlist?: boolean}
+): Promise<{
+  success: boolean;
+  message: string;
+  waitlisted?: boolean;
+  waitlistPosition?: number | null;
+  registrationNotice?: import('../utils/registrationMessages').RegistrationNotice;
+}> {
   const res = await apiFetch(`/api/events/${encodeURIComponent(eventId)}/register`, {
     method: 'POST',
     credentials: 'include',
@@ -1427,9 +1455,45 @@ export async function registerForEventApi(
       'Content-Type': 'application/json',
       ...authHeaders(token),
     },
-    body: JSON.stringify({motivationNote}),
+    body: JSON.stringify({
+      motivationNote,
+      ...(options?.joinWaitlist ? {joinWaitlist: true} : {}),
+    }),
   });
-  return parseApiResponse(res);
+  const text = await res.text();
+  let data: Record<string, unknown> = {};
+  if (text) {
+    try {
+      data = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      data = {};
+    }
+  }
+  if (!res.ok) {
+    const err = new Error(
+      typeof data.error === 'string' ? data.error : `Request failed (${res.status}).`
+    ) as Error & {
+      status?: number;
+      code?: string;
+      waitlistAvailable?: boolean;
+      registrationNotice?: import('../utils/registrationMessages').RegistrationNotice;
+    };
+    err.status = res.status;
+    if (typeof data.code === 'string') err.code = data.code;
+    if (typeof data.waitlistAvailable === 'boolean') err.waitlistAvailable = data.waitlistAvailable;
+    if (data.registrationNotice && typeof data.registrationNotice === 'object') {
+      err.registrationNotice =
+        data.registrationNotice as import('../utils/registrationMessages').RegistrationNotice;
+    }
+    throw err;
+  }
+  return data as unknown as {
+    success: boolean;
+    message: string;
+    waitlisted?: boolean;
+    waitlistPosition?: number | null;
+    registrationNotice?: import('../utils/registrationMessages').RegistrationNotice;
+  };
 }
 
 export async function fetchStudentRegistrationsApi(
@@ -1613,6 +1677,8 @@ export interface NgoEventPayload {
   requiredSkills: string[];
   status?: 'draft' | 'published';
   isOutdoor?: boolean;
+  sector?: string | null;
+  sectorOtherDescription?: string | null;
   eventTimezone?: string;
   eventCity?: string;
   eventArea?: string;
@@ -1719,14 +1785,20 @@ export async function transitionNgoEventApi(
 export async function fetchNgoEventRegistrationsApi(
   token: string | null,
   eventId: string,
-  query: {status?: string; page?: number; limit?: number} = {}
+  query: {status?: string; classification?: string; page?: number; limit?: number} = {}
 ): Promise<{
   success: boolean;
   registrations: NgoEventRegistrationDto[];
+  classificationCounts?: {
+    student: number;
+    graduate: number;
+    pending_graduation_info: number;
+  };
   pagination: PaginationDto;
 }> {
   const params = new URLSearchParams();
   if (query.status) params.set('status', query.status);
+  if (query.classification) params.set('classification', query.classification);
   if (query.page) params.set('page', String(query.page));
   if (query.limit) params.set('limit', String(query.limit));
   const qs = params.toString();
@@ -2698,11 +2770,13 @@ export interface StudentNotificationPrefsDto {
   frequency: NotificationFrequency;
   pausePromotional: boolean;
   emailEnabled: boolean;
+  opportunityNotificationsEnabled?: boolean;
   quietHours: QuietHoursDto;
 }
 
 export interface StudentPreferencesDto {
   preferredCategories: string[];
+  interestedSectors?: string[];
   skills: string[];
   qualifications: string[];
   preferredLocations: string[];
@@ -2727,6 +2801,7 @@ export interface StudentPreferencesResponse {
   profileSkills: string[];
   options: {
     categories: string[];
+    sectors?: string[];
     daysOfWeek: string[];
     timingSlots: string[];
     volunteeringModes: VolunteeringMode[];
@@ -2878,6 +2953,7 @@ export async function updateStudentPreferencesApi(
   token: string | null,
   payload: Partial<{
     preferredCategories: string[];
+    interestedSectors: string[];
     skills: string[];
     qualifications: string[];
     preferredLocations: string[];
@@ -5546,6 +5622,214 @@ export async function runAdminComplianceScanApi(
       gracePeriodDays: payload?.gracePeriodDays,
       reminderIntervalDays: payload?.reminderIntervalDays,
     }),
+  });
+  return parseApiResponse(res);
+}
+
+// ============================================================================
+// Smart Recruitment & Graduation Classification (Admin)
+// ============================================================================
+
+export interface AdminClassificationItemDto {
+  userId: string;
+  uniquePlatformId: string | null;
+  email: string;
+  accountStatus: string;
+  fullName: string;
+  institution: string;
+  department: string;
+  yearOfStudy: string;
+  graduationMonth: number | null;
+  graduationYear: number | null;
+  graduationLabel: string;
+  educationClassification: 'student' | 'graduate' | 'pending_graduation_info';
+  educationClassificationLabel: string;
+  classificationUpdatedAt: string | null;
+  graduationReviewStatus: 'none' | 'pending_review' | 'approved' | 'rejected';
+  graduationChangeHistory: Array<{
+    previousMonth: number | null;
+    previousYear: number | null;
+    newMonth: number | null;
+    newYear: number | null;
+    previousClassification: string;
+    newClassification: string;
+    source: string;
+    note?: string;
+    changedAt: string;
+  }>;
+}
+
+export interface AdminSmartRecruitmentAnalyticsDto {
+  success: boolean;
+  timezone: string;
+  classifications: {
+    totalStudents: number;
+    student: number;
+    graduate: number;
+    pending_graduation_info: number;
+    pendingReview: number;
+  };
+  schedulerJobState: {
+    status: string;
+    lastRunAt?: string | null;
+    nextRunAt?: string | null;
+    lastError?: string;
+    totalRuns?: number;
+    lastSummary?: Record<string, unknown>;
+  } | null;
+  interestDistribution: Array<{sector: string; count: number}>;
+  studentsWithInterests: number;
+  studentsWithNoInterests: number;
+  eventSectorDistribution: Array<{sector: string; count: number}>;
+  missingSectorEventsCount: number;
+  missingSectorEvents: Array<{
+    eventId: string;
+    title: string;
+    ngoName: string;
+    status: string;
+    startDate: string;
+    sectorClassificationStatus: string;
+  }>;
+  fullEventsCount: number;
+  fullEvents: Array<{
+    eventId: string;
+    title: string;
+    ngoName: string;
+    sectorDisplay: string;
+    registeredCount: number;
+    maxVolunteers: number;
+    startDate: string;
+  }>;
+  closedEventsCount: number;
+  closedEvents: Array<{
+    eventId: string;
+    title: string;
+    ngoName: string;
+    sectorDisplay: string;
+    registeredCount: number;
+    maxVolunteers: number;
+    closedAt: string;
+    startDate: string;
+  }>;
+  notificationStats: Record<string, number>;
+  interestMatchingSummary: {
+    totalMatched: number;
+    totalNotified: number;
+    totalSkippedOptOut: number;
+    totalSkippedDuplicate: number;
+  };
+  recentAuditHistory: Array<{
+    _id: string;
+    action: string;
+    actorRole: string;
+    targetUserId: string | null;
+    details: Record<string, unknown>;
+    createdAt: string;
+  }>;
+}
+
+export async function fetchAdminClassificationsApi(
+  token: string | null,
+  query: {
+    search?: string;
+    classification?: string;
+    reviewStatus?: string;
+    page?: number;
+    limit?: number;
+  } = {}
+): Promise<{
+  success: boolean;
+  timezone: string;
+  counts: {
+    total: number;
+    student: number;
+    graduate: number;
+    pending_graduation_info: number;
+    pendingReview: number;
+  };
+  items: AdminClassificationItemDto[];
+  pagination: PaginationDto;
+}> {
+  const params = new URLSearchParams();
+  if (query.search?.trim()) params.set('search', query.search.trim());
+  if (query.classification) params.set('classification', query.classification);
+  if (query.reviewStatus) params.set('reviewStatus', query.reviewStatus);
+  if (query.page) params.set('page', String(query.page));
+  if (query.limit) params.set('limit', String(query.limit));
+  const qs = params.toString();
+  const res = await apiFetch(`/api/admin/classifications${qs ? `?${qs}` : ''}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function reviewAdminClassificationApi(
+  token: string | null,
+  userId: string,
+  payload: {
+    decision: 'approved' | 'rejected';
+    note?: string;
+    graduationMonth?: number;
+    graduationYear?: number;
+  }
+): Promise<{success: boolean; message: string}> {
+  const res = await apiFetch(`/api/admin/classifications/${encodeURIComponent(userId)}/review`, {
+    method: 'PATCH',
+    credentials: 'include',
+    headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+    body: JSON.stringify(payload),
+  });
+  return parseApiResponse(res);
+}
+
+export async function runAdminGraduationJobApi(
+  token: string | null,
+  dryRun = false
+): Promise<{
+  success: boolean;
+  acquired: boolean;
+  skippedReason?: string;
+  summary: Record<string, unknown>;
+}> {
+  const res = await apiFetch('/api/admin/classifications/run', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+    body: JSON.stringify({dryRun}),
+  });
+  return parseApiResponse(res);
+}
+
+export async function fetchAdminSmartRecruitmentAnalyticsApi(
+  token: string | null,
+  search = ''
+): Promise<AdminSmartRecruitmentAnalyticsDto> {
+  const qs = search.trim() ? `?search=${encodeURIComponent(search.trim())}` : '';
+  const res = await apiFetch(`/api/admin/smart-recruitment/analytics${qs}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: authHeaders(token),
+  });
+  return parseApiResponse(res);
+}
+
+export async function updateAdminEventSectorApi(
+  token: string | null,
+  eventId: string,
+  payload: {
+    sector: string;
+    sectorOtherDescription?: string;
+    note?: string;
+    notifyMatchingStudents?: boolean;
+  }
+): Promise<{success: boolean; message: string}> {
+  const res = await apiFetch(`/api/admin/events/${encodeURIComponent(eventId)}/sector`, {
+    method: 'PATCH',
+    credentials: 'include',
+    headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+    body: JSON.stringify(payload),
   });
   return parseApiResponse(res);
 }

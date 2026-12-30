@@ -1,4 +1,11 @@
 import mongoose, {Schema, type Document, type Model} from 'mongoose';
+import {
+  EDUCATION_CLASSIFICATIONS,
+  MAX_GRADUATION_YEAR,
+  MIN_GRADUATION_YEAR,
+  type EducationClassification,
+  type GraduationReviewStatus,
+} from '../utils/graduationClassification.ts';
 
 export type StudentDocType =
   | 'college_id_card'
@@ -65,6 +72,23 @@ export interface IStudentProfile extends Document {
   } | null;
   collegeVerificationStatus?: 'pending' | 'under_review' | 'verified' | 'rejected' | 're_verification_required';
   collegeVerifiedAt?: Date | null;
+  graduationMonth?: number | null;
+  graduationYear?: number | null;
+  educationClassification?: EducationClassification;
+  classificationUpdatedAt?: Date | null;
+  graduationReviewStatus?: GraduationReviewStatus;
+  graduationChangeHistory?: Array<{
+    previousMonth: number | null;
+    previousYear: number | null;
+    newMonth: number | null;
+    newYear: number | null;
+    previousClassification: EducationClassification;
+    newClassification: EducationClassification;
+    changedByUserId?: mongoose.Types.ObjectId | null;
+    source: 'registration' | 'student_update' | 'scheduler' | 'admin_review' | 'admin_correction';
+    note?: string;
+    changedAt: Date;
+  }>;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -268,6 +292,65 @@ const studentProfileSchema = new Schema<IStudentProfile>(
       default: 'pending',
     },
     collegeVerifiedAt: {type: Date, default: null},
+    graduationMonth: {
+      type: Number,
+      default: null,
+      min: [1, 'Graduation month must be between 1 and 12.'],
+      max: [12, 'Graduation month must be between 1 and 12.'],
+    },
+    graduationYear: {
+      type: Number,
+      default: null,
+      min: [MIN_GRADUATION_YEAR, `Graduation year must be at least ${MIN_GRADUATION_YEAR}.`],
+      max: [MAX_GRADUATION_YEAR, `Graduation year cannot exceed ${MAX_GRADUATION_YEAR}.`],
+    },
+    educationClassification: {
+      type: String,
+      enum: EDUCATION_CLASSIFICATIONS,
+      default: 'pending_graduation_info',
+    },
+    classificationUpdatedAt: {type: Date, default: null},
+    graduationReviewStatus: {
+      type: String,
+      enum: ['none', 'pending_review', 'approved', 'rejected'],
+      default: 'none',
+    },
+    graduationChangeHistory: {
+      type: [
+        new Schema(
+          {
+            previousMonth: {type: Number, default: null},
+            previousYear: {type: Number, default: null},
+            newMonth: {type: Number, default: null},
+            newYear: {type: Number, default: null},
+            previousClassification: {
+              type: String,
+              enum: EDUCATION_CLASSIFICATIONS,
+              default: 'pending_graduation_info',
+            },
+            newClassification: {
+              type: String,
+              enum: EDUCATION_CLASSIFICATIONS,
+              default: 'pending_graduation_info',
+            },
+            changedByUserId: {
+              type: Schema.Types.ObjectId,
+              ref: 'User',
+              default: null,
+            },
+            source: {
+              type: String,
+              enum: ['registration', 'student_update', 'scheduler', 'admin_review', 'admin_correction'],
+              required: true,
+            },
+            note: {type: String, default: '', trim: true, maxlength: 400},
+            changedAt: {type: Date, default: Date.now},
+          },
+          {_id: false}
+        ),
+      ],
+      default: [],
+    },
   },
   {
     timestamps: true,
@@ -288,6 +371,8 @@ studentProfileSchema.index(
   {institutionNormalized: 1, rollNumberNormalized: 1},
   {unique: true}
 );
+studentProfileSchema.index({educationClassification: 1, graduationYear: 1, graduationMonth: 1});
+studentProfileSchema.index({graduationReviewStatus: 1, updatedAt: -1});
 
 export const StudentProfile: Model<IStudentProfile> =
   mongoose.models.StudentProfile ||

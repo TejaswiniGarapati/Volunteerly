@@ -25,6 +25,17 @@ import {
   XCircle,
 } from 'lucide-react';
 import {useAuth} from '../context/AuthContext';
+import {RegistrationNoticeCard} from './RegistrationNoticeCard';
+import {
+  buildClientRegistrationNotice,
+  type RegistrationNotice,
+} from '../utils/registrationMessages';
+import {
+  MONTH_NAMES,
+  buildGraduationYearOptions,
+  formatEventSectorDisplay,
+  getEducationClassificationMeta,
+} from '../utils/volunteeringSectors';
 import {StudentCertificatesSection} from './StudentCertificatesSection';
 import {NotificationCenterPanel} from './NotificationCenterPanel';
 import {
@@ -235,6 +246,8 @@ export function StudentPortal({
   const [editPhone, setEditPhone] = useState('');
   const [editDepartment, setEditDepartment] = useState('');
   const [editYear, setEditYear] = useState('');
+  const [editGradMonth, setEditGradMonth] = useState('');
+  const [editGradYear, setEditGradYear] = useState('');
   const [editSkills, setEditSkills] = useState('');
   const [editBio, setEditBio] = useState('');
   const [profileSaving, setProfileSaving] = useState(false);
@@ -258,6 +271,7 @@ export function StudentPortal({
   const [detailLoading, setDetailLoading] = useState(false);
   const [motivationNote, setMotivationNote] = useState('');
   const [registering, setRegistering] = useState(false);
+  const [modalNotice, setModalNotice] = useState<RegistrationNotice | null>(null);
 
   // Registrations state
   const [regStatusFilter, setRegStatusFilter] = useState('');
@@ -304,6 +318,12 @@ export function StudentPortal({
       setEditPhone(res.profile.phone || '');
       setEditDepartment(res.profile.department || '');
       setEditYear(res.profile.yearOfStudy || '');
+      setEditGradMonth(
+        res.profile.graduationMonth ? String(res.profile.graduationMonth) : ''
+      );
+      setEditGradYear(
+        res.profile.graduationYear ? String(res.profile.graduationYear) : ''
+      );
       setEditSkills((res.profile.skills || []).join(', '));
       setEditBio(res.profile.bio || '');
     } catch (err) {
@@ -451,6 +471,7 @@ export function StudentPortal({
     setMotivationNote('');
     try {
       const res = await fetchEventDetailApi(token, eventId);
+      setModalNotice(null);
       setDetailEvent(res.event);
     } catch (err) {
       setBanner({
@@ -541,17 +562,65 @@ export function StudentPortal({
     }
   };
 
-  const handleRegisterForEvent = async (e: FormEvent) => {
-    e.preventDefault();
+  const handleRegisterForEvent = async (
+    e?: FormEvent,
+    options?: {joinWaitlist?: boolean}
+  ) => {
+    e?.preventDefault();
     if (!detailEvent) return;
     setRegistering(true);
     setBanner(null);
+    setModalNotice(null);
     try {
-      const res = await registerForEventApi(token, detailEvent._id, motivationNote.trim());
+      const res = await registerForEventApi(
+        token,
+        detailEvent._id,
+        motivationNote.trim(),
+        options
+      );
+      if (res.registrationNotice) {
+        setModalNotice(res.registrationNotice);
+      }
       setBanner({type: 'success', text: res.message});
-      setDetailEvent(null);
       await Promise.all([loadDiscoverEvents(), loadProfileSummary(), loadRegistrations()]);
+      setDetailEvent((prev) =>
+        prev
+          ? {
+              ...prev,
+              registrationNotice: res.registrationNotice || prev.registrationNotice,
+              myRegistration: {
+                _id: prev.myRegistration?._id || 'pending',
+                status: res.waitlisted ? 'waitlisted' : 'pending',
+                registeredAt: new Date().toISOString(),
+              },
+            }
+          : null
+      );
     } catch (err) {
+      const typedErr = err as Error & {
+        code?: string;
+        registrationNotice?: RegistrationNotice;
+      };
+      const notice =
+        typedErr.registrationNotice ||
+        buildClientRegistrationNotice({
+          code:
+            typedErr.code === 'EVENT_FULL'
+              ? 'EVENT_FULL'
+              : typedErr.code === 'OVERFLOW_BUFFER_FULL'
+                ? 'WAITLIST_FULL'
+                : typedErr.code === 'APPLICATIONS_CLOSED'
+                  ? 'APPLICATIONS_CLOSED'
+                  : typedErr.code === 'APPLICATIONS_NOT_OPEN'
+                    ? 'APPLICATIONS_NOT_OPEN'
+                    : typedErr.code === 'NOT_ELIGIBLE'
+                      ? 'NOT_ELIGIBLE'
+                      : 'DUPLICATE',
+          eventTitle: detailEvent.title,
+          ngoName: detailEvent.ngo?.organizationName,
+          customMessage: typedErr.message,
+        });
+      setModalNotice(notice);
       setBanner({
         type: 'error',
         text: err instanceof Error ? err.message : 'Registration submission failed.',
@@ -621,14 +690,25 @@ export function StudentPortal({
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
-      const res = await updateStudentProfileApi(token, {
+      const payload: Parameters<typeof updateStudentProfileApi>[1] = {
         phone: editPhone.trim(),
         department: editDepartment.trim(),
         yearOfStudy: editYear.trim(),
         skills: skillsArray,
         bio: editBio.trim(),
-      });
+      };
+      if (editGradMonth && editGradYear) {
+        payload.graduationMonth = Number(editGradMonth);
+        payload.graduationYear = Number(editGradYear);
+      }
+      const res = await updateStudentProfileApi(token, payload);
       setProfile(res.profile);
+      setEditGradMonth(
+        res.profile.graduationMonth ? String(res.profile.graduationMonth) : ''
+      );
+      setEditGradYear(
+        res.profile.graduationYear ? String(res.profile.graduationYear) : ''
+      );
       setEditSkills((res.profile.skills || []).join(', '));
       setBanner({type: 'success', text: res.message});
       await refreshSession();
@@ -647,6 +727,8 @@ export function StudentPortal({
     setEditPhone(profile.phone || '');
     setEditDepartment(profile.department || '');
     setEditYear(profile.yearOfStudy || '');
+    setEditGradMonth(profile.graduationMonth ? String(profile.graduationMonth) : '');
+    setEditGradYear(profile.graduationYear ? String(profile.graduationYear) : '');
     setEditSkills((profile.skills || []).join(', '));
     setEditBio(profile.bio || '');
     setBanner(null);
@@ -2265,6 +2347,70 @@ export function StudentPortal({
                   </div>
                 </div>
 
+                <div className="rounded-xl border border-border-subtle bg-canvas/60 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold text-ink-primary">
+                        Graduation Timeline &amp; Education Classification
+                      </div>
+                      <p className="text-[11px] text-ink-secondary">
+                        Classification is computed automatically by the platform: you remain a student through your full graduation month.
+                      </p>
+                    </div>
+                    {(() => {
+                      const meta = getEducationClassificationMeta(profile.educationClassification);
+                      return (
+                        <span className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border ${meta.className}`}>
+                          {meta.label}
+                        </span>
+                      );
+                    })()}
+                  </div>
+                  {profile.missingGraduationInfo && (
+                    <div className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                      Please add your Graduation Month and Year below to complete your profile. Your Platform ID and volunteering history remain preserved.
+                    </div>
+                  )}
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="sp-grad-month" className="block text-xs font-medium text-ink-primary mb-1">
+                        Graduation Month
+                      </label>
+                      <select
+                        id="sp-grad-month"
+                        value={editGradMonth}
+                        onChange={(e) => setEditGradMonth(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-surface border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
+                      >
+                        <option value="">Select month</option>
+                        {MONTH_NAMES.map((m, idx) => (
+                          <option key={m} value={String(idx + 1)}>
+                            {m}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="sp-grad-year" className="block text-xs font-medium text-ink-primary mb-1">
+                        Graduation Year
+                      </label>
+                      <select
+                        id="sp-grad-year"
+                        value={editGradYear}
+                        onChange={(e) => setEditGradYear(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-surface border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
+                      >
+                        <option value="">Select year</option>
+                        {buildGraduationYearOptions().map((y) => (
+                          <option key={y} value={String(y)}>
+                            {y}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
                 <div>
                   <label
                     htmlFor="sp-dept"
@@ -2454,16 +2600,66 @@ export function StudentPortal({
                   </div>
                 )}
 
-                {detailEvent.myRegistration && detailEvent.myRegistration.status !== 'cancelled' ? (
-                  <div className="p-4 border border-border-subtle rounded-lg bg-surface-muted text-sm space-y-1">
-                    <div className="font-medium text-ink-primary">
-                      Current Registration Status:{' '}
-                      <span className={statusTextTone(detailEvent.myRegistration.status)}>
-                        {formatLabel(detailEvent.myRegistration.status)}
-                      </span>
+                {detailEvent.sector && (
+                  <div className="text-xs text-ink-secondary">
+                    <span className="font-medium text-ink-primary">Volunteering Sector: </span>
+                    {formatEventSectorDisplay(detailEvent.sector, detailEvent.sectorOtherDescription)}
+                  </div>
+                )}
+
+                {modalNotice ? (
+                  <div className="space-y-3">
+                    <RegistrationNoticeCard
+                      notice={modalNotice}
+                      joiningWaitlist={registering}
+                      onJoinWaitlist={
+                        modalNotice.code === 'WAITLIST_AVAILABLE'
+                          ? () => void handleRegisterForEvent(undefined, {joinWaitlist: true})
+                          : undefined
+                      }
+                      onExplore={() => {
+                        setModalNotice(null);
+                        setDetailEvent(null);
+                        setSection(
+                          modalNotice.exploreLink.includes('my-events')
+                            ? 'registrations'
+                            : modalNotice.exploreLink.includes('profile')
+                              ? 'profile'
+                              : 'discover'
+                        );
+                      }}
+                    />
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModalNotice(null);
+                          setDetailEvent(null);
+                        }}
+                        className="px-4 py-2 text-xs font-medium text-ink-secondary border border-border-subtle rounded-lg cursor-pointer"
+                      >
+                        Close
+                      </button>
                     </div>
+                  </div>
+                ) : detailEvent.myRegistration && detailEvent.myRegistration.status !== 'cancelled' ? (
+                  <div className="space-y-3">
+                    <RegistrationNoticeCard
+                      notice={
+                        detailEvent.registrationNotice ||
+                        buildClientRegistrationNotice({
+                          code:
+                            detailEvent.myRegistration.status === 'waitlisted'
+                              ? 'WAITLISTED'
+                              : 'DUPLICATE',
+                          eventTitle: detailEvent.title,
+                          ngoName: detailEvent.ngo?.organizationName,
+                        })
+                      }
+                      compact
+                    />
                     {detailEvent.myRegistration.rejectionReason && (
-                      <div className="text-xs text-[#991B1B]">
+                      <div className="text-xs text-[#991B1B] px-1">
                         Reason: {detailEvent.myRegistration.rejectionReason}
                       </div>
                     )}
@@ -2475,13 +2671,44 @@ export function StudentPortal({
                       detailEvent.applicationCloseAt ||
                       detailEvent.registrationDeadline
                   ).getTime() < Date.now() ? (
-                  <div className="p-4 border border-border-subtle rounded-lg bg-surface-muted text-sm text-ink-secondary">
-                    Registrations are closed for this event (
-                    {detailEvent.spotsRemaining <= 0
-                      ? 'capacity reached'
-                      : `status: ${detailEvent.status}`}
-                    ).
-                  </div>
+                  (() => {
+                    const isClosedByDeadline =
+                      detailEvent.status !== 'published' ||
+                      new Date(
+                        detailEvent.extendedApplicationCloseAt ||
+                          detailEvent.applicationCloseAt ||
+                          detailEvent.registrationDeadline
+                      ).getTime() < Date.now();
+                    const notice =
+                      detailEvent.registrationNotice ||
+                      buildClientRegistrationNotice({
+                        code:
+                          detailEvent.status === 'cancelled'
+                            ? 'EVENT_CANCELLED'
+                            : isClosedByDeadline
+                              ? 'APPLICATIONS_CLOSED'
+                              : detailEvent.waitlistAvailable
+                                ? 'WAITLIST_AVAILABLE'
+                                : 'EVENT_FULL',
+                        eventTitle: detailEvent.title,
+                        ngoName: detailEvent.ngo?.organizationName,
+                      });
+                    return (
+                      <RegistrationNoticeCard
+                        notice={notice}
+                        joiningWaitlist={registering}
+                        onJoinWaitlist={
+                          notice.code === 'WAITLIST_AVAILABLE'
+                            ? () => void handleRegisterForEvent(undefined, {joinWaitlist: true})
+                            : undefined
+                        }
+                        onExplore={() => {
+                          setDetailEvent(null);
+                          setSection('discover');
+                        }}
+                      />
+                    );
+                  })()
                 ) : (
                   <form onSubmit={(e) => void handleRegisterForEvent(e)} className="space-y-3">
                     <div>
@@ -2504,7 +2731,10 @@ export function StudentPortal({
                     <div className="flex justify-end gap-2">
                       <button
                         type="button"
-                        onClick={() => setDetailEvent(null)}
+                        onClick={() => {
+                          setModalNotice(null);
+                          setDetailEvent(null);
+                        }}
                         className="px-4 py-2 text-xs font-medium text-ink-secondary border border-border-subtle rounded-lg cursor-pointer"
                       >
                         Close
