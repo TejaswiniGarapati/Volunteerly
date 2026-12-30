@@ -259,6 +259,7 @@ export function NgoPortal({
   const [cCategory, setCCategory] = useState('Education');
   const [cSector, setCSector] = useState('Education');
   const [cSectorOther, setCSectorOther] = useState('');
+  const [cApplicantCategory, setCApplicantCategory] = useState<'students_only' | 'non_students_only' | 'both'>('both');
   const [cLocation, setCLocation] = useState(ngoProfile?.city || '');
   const [cIsRemote, setCIsRemote] = useState(false);
   const [cDeadline, setCDeadline] = useState(defaults.deadline);
@@ -285,6 +286,7 @@ export function NgoPortal({
   const [eCategory, setECategory] = useState('');
   const [eSector, setESector] = useState('');
   const [eSectorOther, setESectorOther] = useState('');
+  const [eApplicantCategory, setEApplicantCategory] = useState<'students_only' | 'non_students_only' | 'both'>('both');
   const [eLocation, setELocation] = useState('');
   const [eIsRemote, setEIsRemote] = useState(false);
   const [eDeadline, setEDeadline] = useState('');
@@ -399,6 +401,7 @@ export function NgoPortal({
     setECategory(ev.category);
     setESector(ev.sector || '');
     setESectorOther(ev.sectorOtherDescription || '');
+    setEApplicantCategory(ev.applicantCategory || 'both');
     setELocation(ev.location);
     setEIsRemote(ev.isRemote);
     setEDeadline(toDatetimeLocalValue(ev.registrationDeadline));
@@ -683,6 +686,7 @@ export function NgoPortal({
         category: cCategory.trim(),
         sector: cSector || null,
         sectorOtherDescription: cSector === 'Other' ? cSectorOther.trim() : null,
+        applicantCategory: cApplicantCategory,
         location: cLocation.trim(),
         isRemote: cIsRemote,
         startDate: new Date(cStartDate).toISOString(),
@@ -738,6 +742,7 @@ export function NgoPortal({
         category: eCategory.trim(),
         sector: eSector || null,
         sectorOtherDescription: eSector === 'Other' ? eSectorOther.trim() : null,
+        applicantCategory: eApplicantCategory,
         location: eLocation.trim(),
         isRemote: eIsRemote,
         startDate: new Date(eStartDate).toISOString(),
@@ -1957,6 +1962,29 @@ export function NgoPortal({
                     />
                   </div>
                 )}
+                <div className="sm:col-span-2">
+                  <label htmlFor="ce-applicant-category" className="block text-xs font-medium mb-1">
+                    Who can apply for this event? *
+                  </label>
+                  <select
+                    id="ce-applicant-category"
+                    required
+                    value={cApplicantCategory}
+                    onChange={(e) =>
+                      setCApplicantCategory(
+                        e.target.value as 'students_only' | 'non_students_only' | 'both'
+                      )
+                    }
+                    className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg focus:outline-none focus:border-sage"
+                  >
+                    <option value="both">Both students and non-students — Open to current students and graduates</option>
+                    <option value="students_only">Students only — Currently studying student volunteers only</option>
+                    <option value="non_students_only">Non-students / Graduates only — Eligible graduate or non-student volunteers only</option>
+                  </select>
+                  <p className="text-[11px] text-ink-secondary mt-1">
+                    Enforced strictly on the server using each volunteer&apos;s verified graduation classification.
+                  </p>
+                </div>
                 <div>
                   <label htmlFor="ce-loc" className="block text-xs font-medium mb-1">
                     Location / Venue
@@ -2501,6 +2529,31 @@ export function NgoPortal({
                             />
                           </div>
                         )}
+                        <div className="sm:col-span-2">
+                          <label htmlFor="ee-applicant-category" className="block text-xs font-medium mb-1">
+                            Who can apply for this event? *
+                          </label>
+                          <select
+                            id="ee-applicant-category"
+                            required
+                            value={eApplicantCategory}
+                            onChange={(e) =>
+                              setEApplicantCategory(
+                                e.target.value as 'students_only' | 'non_students_only' | 'both'
+                              )
+                            }
+                            className="w-full px-3 py-2 text-sm bg-canvas border border-border-subtle rounded-lg"
+                          >
+                            <option value="both">Both students and non-students — Open to current students and graduates</option>
+                            <option value="students_only">Students only — Currently studying student volunteers only</option>
+                            <option value="non_students_only">Non-students / Graduates only — Eligible graduate or non-student volunteers only</option>
+                          </select>
+                          {selectedEvent.isLegacyApplicantCategory && (
+                            <p className="text-[11px] text-amber-800 mt-1">
+                              Legacy event defaulted to &quot;Both students and non-students&quot;. Confirm and save to clear this review flag. Existing applications are preserved.
+                            </p>
+                          )}
+                        </div>
                         <div>
                           <label htmlFor="ee-loc" className="block text-xs font-medium mb-1">
                             Location
@@ -2777,6 +2830,15 @@ export function NgoPortal({
                                 {reg.volunteer?.skills?.length ? (
                                   <div className="text-xs text-ink-secondary">
                                     Skills: {reg.volunteer.skills.join(' · ')}
+                                  </div>
+                                ) : null}
+                                {reg.volunteer?.teachingPreferences?.subjects?.length ? (
+                                  <div className="text-[11px] text-ink-secondary bg-surface-muted border border-border-subtle rounded px-2.5 py-1">
+                                    <span className="font-medium text-ink-primary">Self-declared teaching prefs:</span>{' '}
+                                    {reg.volunteer.teachingPreferences.subjects.join(', ')}
+                                    {reg.volunteer.teachingPreferences.classGroups?.length
+                                      ? ` · ${reg.volunteer.teachingPreferences.classGroups.join(', ')}`
+                                      : ''}
                                   </div>
                                 ) : null}
                                 {reg.motivationNote && (

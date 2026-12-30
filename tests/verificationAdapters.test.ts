@@ -434,7 +434,10 @@ test('verificationOrchestrator falls back Section 8 MCA verification to MANUAL_V
       assert.equal(multi.primaryResult.legacyVerificationResult, 'access_required');
       assert.equal(multi.primaryResult.isLiveVerification, false);
       assert.match(multi.primaryResult.errorDetailsSafe, /EHOSTUNREACH/i);
-      assert.match(multi.primaryResult.summaryMessage, /MANUAL_VERIFICATION_REQUIRED/);
+      assert.match(
+        multi.primaryResult.summaryMessage,
+        /Official source access is currently unavailable\. Please proceed with manual document verification\./
+      );
     }
   );
 });

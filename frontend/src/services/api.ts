@@ -157,6 +157,7 @@ export type VerificationOrigin =
   | 'periodically_updated_dataset'
   | 'imported_dataset_snapshot'
   | 'manual_admin_review'
+  | 'demo_sample'
   | 'none';
 
 export interface OfficialFieldComparisonDto {
@@ -217,6 +218,7 @@ export interface VerificationLogDto {
   sourceType?: string;
   verificationOrigin?: VerificationOrigin;
   isLiveVerification?: boolean;
+  isDemoData?: boolean;
   sourceLabel?: string;
   officialSourceUrl?: string;
   sourceLastUpdatedAt?: string;
@@ -240,14 +242,25 @@ export interface VerificationLogDto {
   createdAt: string;
 }
 
+export type VerificationPolicyStatus =
+  | 'not_checked'
+  | 'source_unavailable'
+  | 'manual_verification_required'
+  | 'check_completed'
+  | 'evidence_reviewed';
+
 export interface ApprovalEligibilityDto {
   eligible: boolean;
   reason: string;
+  officialSourceCheckOptional?: boolean;
+  hasDemoDataOnly?: boolean;
   primaryStatus: StandardVerificationStatus | 'PENDING_REVIEW';
+  primaryPolicyStatus?: VerificationPolicyStatus;
   secondaryStatuses: Array<{
     channel: 'ngo_darpan' | 'fcra_registry';
     source: string;
     status: StandardVerificationStatus | 'PENDING_REVIEW';
+    policyStatus?: VerificationPolicyStatus;
   }>;
   hasConflict: boolean;
 }
@@ -967,6 +980,18 @@ export interface EventDto {
   sectorOtherDescription?: string | null;
   sectorDisplay?: string;
   sectorClassificationStatus?: 'classified' | 'requires_classification';
+  applicantCategory?: 'students_only' | 'non_students_only' | 'both';
+  applicantCategoryLabel?: string;
+  isLegacyApplicantCategory?: boolean;
+  myEligibility?: {
+    eligible: boolean;
+    code: 'ELIGIBLE' | 'STUDENTS_ONLY' | 'NON_STUDENTS_ONLY' | 'GRADUATION_INFO_REQUIRED';
+    applicantCategory: 'students_only' | 'non_students_only' | 'both';
+    applicantCategoryLabel: string;
+    classification: 'student' | 'graduate' | 'pending_graduation_info';
+    classificationLabel: string;
+    reason: string;
+  } | null;
   location: string;
   isRemote: boolean;
   startDate: string;
@@ -1284,6 +1309,15 @@ export interface NgoEventRegistrationDto {
     graduationLabel?: string;
     educationClassification?: 'student' | 'graduate' | 'pending_graduation_info';
     educationClassificationLabel?: string;
+    interestedSectors?: string[];
+    teachingPreferences?: {
+      subjects: string[];
+      otherSubjectDescription?: string;
+      classGroups: string[];
+      experienceLevel: string | null;
+      preferredLanguages: string[];
+      selfDeclared?: boolean;
+    } | null;
   } | null;
 }
 
@@ -1679,6 +1713,7 @@ export interface NgoEventPayload {
   isOutdoor?: boolean;
   sector?: string | null;
   sectorOtherDescription?: string | null;
+  applicantCategory?: 'students_only' | 'non_students_only' | 'both';
   eventTimezone?: string;
   eventCity?: string;
   eventArea?: string;
@@ -5733,6 +5768,43 @@ export interface AdminSmartRecruitmentAnalyticsDto {
     totalSkippedOptOut: number;
     totalSkippedDuplicate: number;
   };
+  educationEngagement?: {
+    interestedStudents: number;
+    interestedGraduates: number;
+    interestedPending: number;
+    notificationsSent: number;
+    notificationsDelivered: number;
+    notificationsFailed: number;
+    graduateNotificationsSent: number;
+    educationStudentApplications: number;
+    educationGraduateApplications: number;
+    totalStudentApplications: number;
+    totalGraduateApplications: number;
+    totalPendingClassApplications: number;
+    attendedStudentCount: number;
+    attendedGraduateCount: number;
+    completedProgrammes: number;
+    totalVerifiedProgrammeHours: number;
+  };
+  applicantCategoryBreakdown?: {
+    events: {
+      students_only: number;
+      non_students_only: number;
+      both: number;
+      legacyDefaulted: number;
+    };
+    programmes: {
+      students_only: number;
+      non_students_only: number;
+      both: number;
+      legacyDefaulted: number;
+    };
+  };
+  eligibilityRejections?: {
+    events: number;
+    programmes: number;
+    total: number;
+  };
   recentAuditHistory: Array<{
     _id: string;
     action: string;
@@ -5863,6 +5935,19 @@ export interface CommunityProgrammeDto {
   sector: string;
   sectorOtherDescription?: string | null;
   sectorDisplay: string;
+  applicantCategory?: 'students_only' | 'non_students_only' | 'both';
+  applicantCategoryLabel?: string;
+  isLegacyApplicantCategory?: boolean;
+  eligibilityRejectionCount?: number;
+  myEligibility?: {
+    eligible: boolean;
+    code: 'ELIGIBLE' | 'STUDENTS_ONLY' | 'NON_STUDENTS_ONLY' | 'GRADUATION_INFO_REQUIRED';
+    applicantCategory: 'students_only' | 'non_students_only' | 'both';
+    applicantCategoryLabel: string;
+    classification: 'student' | 'graduate' | 'pending_graduation_info';
+    classificationLabel: string;
+    reason: string;
+  } | null;
   objectives?: string;
   institutionType: string;
   institutionName?: string;
@@ -5991,6 +6076,7 @@ export interface ProgrammeApplicationItemDto {
     yearOfStudy?: string;
     skills?: string[];
     educationClassification?: string;
+    educationClassificationLabel?: string;
     interestedSectors?: string[];
     teachingPreferences?: {
       subjects: string[];
@@ -6163,11 +6249,17 @@ export async function createNgoProgrammeApi(
 
 export async function fetchNgoProgrammeDetailApi(
   token: string | null,
-  programmeId: string
+  programmeId: string,
+  classification?: string
 ): Promise<{
   success: boolean;
   programme: CommunityProgrammeDto;
   applications: ProgrammeApplicationItemDto[];
+  classificationCounts?: {
+    student: number;
+    graduate: number;
+    pending_graduation_info: number;
+  };
   sessions: ProgrammeSessionDto[];
   reports: ProgrammeReportDto[];
   qrCheckIns: Array<{
@@ -6182,7 +6274,8 @@ export async function fetchNgoProgrammeDetailApi(
     status: string;
   }>;
 }> {
-  const res = await apiFetch(`/api/ngo/programmes/${encodeURIComponent(programmeId)}`, {
+  const qs = classification ? `?classification=${encodeURIComponent(classification)}` : '';
+  const res = await apiFetch(`/api/ngo/programmes/${encodeURIComponent(programmeId)}${qs}`, {
     method: 'GET',
     credentials: 'include',
     headers: authHeaders(token),

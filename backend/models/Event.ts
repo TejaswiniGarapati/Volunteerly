@@ -11,6 +11,10 @@ import {
   type SectorClassificationStatus,
   type VolunteeringSector,
 } from '../utils/volunteeringSectors.ts';
+import {
+  APPLICANT_CATEGORIES,
+  type ApplicantCategory,
+} from '../utils/applicantEligibility.ts';
 
 export type CreditAwardMode = 'per_event' | 'per_hour';
 export type EventStatus =
@@ -85,6 +89,17 @@ export interface IEvent extends Document {
     changedAt: Date;
   }>;
   interestNotificationsSentAt?: Date | null;
+  applicantCategory?: ApplicantCategory;
+  applicantCategoryDefaulted?: boolean;
+  applicantCategoryChangeHistory?: Array<{
+    previousCategory: string | null;
+    newCategory: ApplicantCategory;
+    changedByUserId?: mongoose.Types.ObjectId | null;
+    changedByRole: 'ngo' | 'admin';
+    note?: string;
+    changedAt: Date;
+  }>;
+  eligibilityRejectionCount?: number;
   location: string;
   isRemote: boolean;
   startDate: Date;
@@ -251,6 +266,38 @@ const eventSchema = new Schema<IEvent>(
     interestNotificationsSentAt: {
       type: Date,
       default: null,
+    },
+    applicantCategory: {
+      type: String,
+      enum: APPLICANT_CATEGORIES,
+      default: 'both',
+      index: true,
+    },
+    applicantCategoryDefaulted: {
+      type: Boolean,
+      default: true,
+      index: true,
+    },
+    applicantCategoryChangeHistory: {
+      type: [
+        new Schema(
+          {
+            previousCategory: {type: String, default: null},
+            newCategory: {type: String, enum: APPLICANT_CATEGORIES, required: true},
+            changedByUserId: {type: Schema.Types.ObjectId, ref: 'User', default: null},
+            changedByRole: {type: String, enum: ['ngo', 'admin'], required: true},
+            note: {type: String, default: '', trim: true, maxlength: 400},
+            changedAt: {type: Date, default: Date.now},
+          },
+          {_id: false}
+        ),
+      ],
+      default: [],
+    },
+    eligibilityRejectionCount: {
+      type: Number,
+      default: 0,
+      min: 0,
     },
     location: {
       type: String,
@@ -661,6 +708,7 @@ eventSchema.index({status: 1, startDate: 1});
 eventSchema.index({ngoUserId: 1, status: 1, startDate: -1});
 eventSchema.index({status: 1, category: 1, startDate: 1});
 eventSchema.index({status: 1, sector: 1, startDate: 1});
+eventSchema.index({status: 1, applicantCategory: 1, startDate: 1});
 eventSchema.index({sectorClassificationStatus: 1, status: 1});
 eventSchema.index({status: 1, isRemote: 1, startDate: 1});
 eventSchema.index({status: 1, isRecruitingShortage: 1, registrationDeadline: 1});

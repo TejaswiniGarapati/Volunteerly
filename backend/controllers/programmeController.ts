@@ -67,6 +67,16 @@ import {DEFAULT_EVENT_TIMEZONE, normalizeEventTimezone} from '../utils/recruitme
 import {resolveLocalDateTimeInTimezone} from '../utils/eventDays.ts';
 import {assertPlainString, escapeHtml, optionalPlainString} from '../utils/sanitize.ts';
 import {roundCredits} from '../utils/creditCalculator.ts';
+import {env} from '../config/env.ts';
+import {
+  evaluateApplicantEligibility,
+  isValidApplicantCategory,
+  normalizeClassificationFilter,
+  resolveEffectiveApplicantCategory,
+  validateApplicantCategoryInput,
+  type ApplicantCategory,
+} from '../utils/applicantEligibility.ts';
+import {computeEducationClassification} from '../utils/graduationClassification.ts';
 
 function normalizeStringArray(raw: unknown, maxItems = 25, maxLen = 80): string[] {
   if (Array.isArray(raw)) {
@@ -300,6 +310,20 @@ export async function createNgoProgramme(req: AuthenticatedRequest, res: Respons
     return;
   }
 
+  const applicantCatCheck = validateApplicantCategoryInput(body.applicantCategory, {
+    required: wantsSubmit,
+  });
+  if (!applicantCatCheck.ok) {
+    res.status(400).json({
+      success: false,
+      code: 'APPLICANT_CATEGORY_REQUIRED',
+      error: applicantCatCheck.error,
+    });
+    return;
+  }
+  const initialApplicantCategory: ApplicantCategory = applicantCatCheck.category ?? 'both';
+  const applicantCategoryDefaulted = applicantCatCheck.category === null;
+
   const initialStatus: ProgrammeStatus = wantsSubmit ? 'pending_review' : 'draft';
   const now = new Date();
   const programme = await CommunityProgramme.create({
@@ -310,6 +334,21 @@ export async function createNgoProgramme(req: AuthenticatedRequest, res: Respons
     description: description.slice(0, 3000),
     sector: sectorCheck.sector,
     sectorOtherDescription: sectorCheck.sectorOtherDescription,
+    applicantCategory: initialApplicantCategory,
+    applicantCategoryDefaulted,
+    applicantCategoryChangeHistory: applicantCatCheck.category
+      ? [
+          {
+            previousCategory: null,
+            newCategory: applicantCatCheck.category,
+            changedByUserId: user._id,
+            changedByRole: 'ngo',
+            note: 'Initial applicant category selected during programme creation.',
+            createdAt: now,
+          },
+        ]
+      : [],
+    eligibilityRejectionCount: 0,
     objectives: optionalPlainString(body.objectives).slice(0, 1500),
     institutionType,
     institutionName: optionalPlainString(body.institutionName).slice(0, 180),
@@ -419,7 +458,7 @@ export async function getNgoProgrammeDetail(req: AuthenticatedRequest, res: Resp
     ProgrammeQrCheckIn.find({programmeId: prog._id}).sort({createdAt: -1}).limit(200).lean(),
   ]);
 
-  const enrichedApps = await Promise.all(
+  const enrichedAll = await Promise.all(
     applications.map(async (app) => ({
       ...app,
       _id: String(app._id),
@@ -429,10 +468,30 @@ export async function getNgoProgrammeDetail(req: AuthenticatedRequest, res: Resp
     }))
   );
 
+  const classificationCounts = {
+    student: 0,
+    graduate: 0,
+    pending_graduation_info: 0,
+  };
+  for (const row of enrichedAll) {
+    const key = row.volunteer?.educationClassification || 'pending_graduation_info';
+    classificationCounts[key] += 1;
+  }
+  const classFilter = normalizeClassificationFilter(req.query.classification);
+  const enrichedApps =
+    classFilter && classFilter !== 'invalid'
+      ? enrichedAll.filter(
+          (row) =>
+            (row.volunteer?.educationClassification || 'pending_graduation_info') ===
+            classFilter
+        )
+      : enrichedAll;
+
   res.status(200).json({
     success: true,
     programme: serializeProgrammeForClient(prog, {includePrivateDocMeta: true}),
     applications: enrichedApps,
+    classificationCounts,
     sessions,
     reports,
     qrCheckIns: checkIns,
@@ -469,6 +528,40 @@ export async function updateNgoProgramme(req: AuthenticatedRequest, res: Respons
     prog.coordinatorName = assertPlainString(body.coordinatorName, 'Coordinator').slice(0, 120);
   if ('coordinatorContact' in body)
     prog.coordinatorContact = optionalPlainString(body.coordinatorContact).slice(0, 120);
+
+  let categoryChanged = false;
+  const prevCategory = prog.applicantCategory ?? null;
+  const prevDefaulted = Boolean(prog.applicantCategoryDefaulted);
+  if ('applicantCategory' in body) {
+    const catCheck = validateApplicantCategoryInput(body.applicantCategory, {
+      required: ['pending_review', 'approved', 'active', 'paused'].includes(prog.status),
+    });
+    if (!catCheck.ok) {
+      res.status(400).json({
+        success: false,
+        code: 'INVALID_APPLICANT_CATEGORY',
+        error: catCheck.error,
+      });
+      return;
+    }
+    if (catCheck.category && (catCheck.category !== prevCategory || prevDefaulted)) {
+      prog.applicantCategory = catCheck.category;
+      prog.applicantCategoryDefaulted = false;
+      const history = Array.isArray(prog.applicantCategoryChangeHistory)
+        ? [...prog.applicantCategoryChangeHistory]
+        : [];
+      history.push({
+        previousCategory: prevDefaulted ? null : prevCategory,
+        newCategory: catCheck.category,
+        changedByUserId: user._id,
+        changedByRole: 'ngo',
+        note: 'Applicant category updated by NGO. Existing applications preserved.',
+        changedAt: new Date(),
+      });
+      prog.applicantCategoryChangeHistory = history.slice(-25);
+      categoryChanged = true;
+    }
+  }
 
   if (body.safeguarding && typeof body.safeguarding === 'object') {
     const sg = body.safeguarding as Record<string, unknown>;
@@ -507,6 +600,21 @@ export async function updateNgoProgramme(req: AuthenticatedRequest, res: Respons
   await prog.save();
   if (prog.status === 'active') {
     await ensureProgrammeSessionsGenerated(prog);
+  }
+
+  if (categoryChanged) {
+    await AuditLog.create({
+      actorUserId: user._id,
+      actorRole: 'ngo',
+      action: 'PROGRAMME_APPLICANT_CATEGORY_UPDATED',
+      details: {
+        programmeId: String(prog._id),
+        programmeCode: prog.programmeCode,
+        previousCategory: prevDefaulted ? null : prevCategory,
+        newCategory: prog.applicantCategory ?? 'both',
+        existingApplicationsPreserved: true,
+      },
+    }).catch(() => undefined);
   }
 
   await AuditLog.create({
@@ -553,6 +661,15 @@ export async function submitNgoProgrammeForReview(
       code: 'SAFEGUARDING_DECLARATION_REQUIRED',
       error:
         'All six child-protection and permission declarations must be accepted before submitting for Admin review.',
+    });
+    return;
+  }
+  if (prog.applicantCategoryDefaulted === true || !isValidApplicantCategory(prog.applicantCategory)) {
+    res.status(400).json({
+      success: false,
+      code: 'APPLICANT_CATEGORY_REQUIRED',
+      error:
+        'Please select "Who can apply for this programme?" (Students only, Non-students / Graduates only, or Both students and non-students) before submitting for review.',
     });
     return;
   }
@@ -1085,10 +1202,19 @@ export async function listStudentProgrammes(req: AuthenticatedRequest, res: Resp
   const user = req.authUser!;
   const [pref, profile, programmes, myApps] = await Promise.all([
     StudentPreference.findOne({studentUserId: user._id}).lean(),
-    StudentProfile.findOne({userId: user._id}).select('skills').lean(),
+    StudentProfile.findOne({userId: user._id})
+      .select('skills graduationMonth graduationYear')
+      .lean(),
     CommunityProgramme.find({status: 'active'}).sort({activatedAt: -1, createdAt: -1}).lean(),
     ProgrammeApplication.find({studentUserId: user._id}).lean(),
   ]);
+
+  const viewerClassification = computeEducationClassification(
+    profile?.graduationMonth ?? null,
+    profile?.graduationYear ?? null,
+    new Date(),
+    env.platformTimezone
+  );
 
   const ngoIds = [...new Set(programmes.map((p) => String(p.ngoUserId)))];
   const ngoProfiles = await NgoProfile.find({userId: {$in: ngoIds}})
@@ -1102,6 +1228,11 @@ export async function listStudentProgrammes(req: AuthenticatedRequest, res: Resp
       const match = computeProgrammeMatchScore(prog, pref, profile?.skills || []);
       const ngo = ngoMap.get(String(prog.ngoUserId));
       const myApp = appMap.get(String(prog._id));
+      const resolvedCat = resolveEffectiveApplicantCategory(prog);
+      const myEligibility = evaluateApplicantEligibility(
+        resolvedCat.applicantCategory,
+        viewerClassification
+      );
       return {
         ...serializeProgrammeForClient(prog, {
           includePrivateDocMeta: false,
@@ -1110,6 +1241,7 @@ export async function listStudentProgrammes(req: AuthenticatedRequest, res: Resp
         }),
         matchScore: match.score,
         matchReasons: match.breakdown.reasons,
+        myEligibility,
         myApplication: myApp
           ? {
               _id: String(myApp._id),
@@ -1127,6 +1259,7 @@ export async function listStudentProgrammes(req: AuthenticatedRequest, res: Resp
   res.status(200).json({
     success: true,
     programmes: ranked,
+    viewerClassification,
     missingSectorSelection:
       !pref || !Array.isArray(pref.interestedSectors) || pref.interestedSectors.length === 0,
   });
@@ -1154,9 +1287,56 @@ export async function applyToProgramme(req: AuthenticatedRequest, res: Response)
 
   const [pref, profile, existing] = await Promise.all([
     StudentPreference.findOne({studentUserId: user._id}).lean(),
-    StudentProfile.findOne({userId: user._id}).select('skills').lean(),
+    StudentProfile.findOne({userId: user._id})
+      .select('skills graduationMonth graduationYear')
+      .lean(),
     ProgrammeApplication.findOne({programmeId: prog._id, studentUserId: user._id}),
   ]);
+
+  // Strictly enforce programme applicantCategory server-side (never trust client body)
+  const resolvedCat = resolveEffectiveApplicantCategory(prog);
+  const serverClassification = computeEducationClassification(
+    profile?.graduationMonth ?? null,
+    profile?.graduationYear ?? null,
+    new Date(),
+    env.platformTimezone
+  );
+  const eligibilityCheck = evaluateApplicantEligibility(
+    resolvedCat.applicantCategory,
+    serverClassification
+  );
+  if (!eligibilityCheck.eligible) {
+    await CommunityProgramme.updateOne(
+      {_id: prog._id},
+      {$inc: {eligibilityRejectionCount: 1}}
+    ).catch(() => undefined);
+    await AuditLog.create({
+      actorUserId: user._id,
+      actorRole: 'student',
+      action: 'PROGRAMME_ELIGIBILITY_REJECTED',
+      targetUserId: user._id,
+      details: {
+        programmeId: String(prog._id),
+        programmeCode: prog.programmeCode,
+        applicantCategory: resolvedCat.applicantCategory,
+        serverClassification,
+        reasonCode: eligibilityCheck.code,
+      },
+      ipAddress: req.ip || '',
+    }).catch(() => undefined);
+
+    res.status(403).json({
+      success: false,
+      code: 'APPLICANT_CATEGORY_INELIGIBLE',
+      eligibilityCode: eligibilityCheck.code,
+      applicantCategory: resolvedCat.applicantCategory,
+      applicantCategoryLabel: resolvedCat.applicantCategoryLabel,
+      educationClassification: serverClassification,
+      educationClassificationLabel: eligibilityCheck.classificationLabel,
+      error: eligibilityCheck.reason,
+    });
+    return;
+  }
 
   if (existing && existing.status !== 'withdrawn') {
     res.status(409).json({

@@ -71,7 +71,7 @@ function applySection8UnavailableFallback(
 
   const rawReason = result.errorDetailsSafe || result.summaryMessage;
   const fallbackSummary =
-    'Official MCA source/dataset is currently unavailable. Section 8 Company verification fell back to MANUAL_VERIFICATION_REQUIRED — inspect the uploaded Certificate of Incorporation and record an audited Manual Verification Decision with official source, reference number, verification date, result, remarks, and supporting evidence.';
+    'Official source access is currently unavailable. Please proceed with manual document verification. Official MCA lookup is optional and does not block NGO approval once the uploaded Certificate of Incorporation and mandatory documents are reviewed manually.';
 
   return {
     ...result,

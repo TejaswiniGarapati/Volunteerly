@@ -1304,7 +1304,26 @@ export function StudentPortal({
                           <MapPin className="w-3.5 h-3.5" />
                           {ev.location} ({ev.isRemote ? 'Remote' : 'On-site'})
                         </span>
+                        {ev.applicantCategoryLabel && (
+                          <span
+                            className={`px-2 py-0.5 text-[10px] font-semibold rounded border ${
+                              ev.applicantCategory === 'students_only'
+                                ? 'bg-sky-50 text-sky-800 border-sky-200'
+                                : ev.applicantCategory === 'non_students_only'
+                                  ? 'bg-violet-50 text-violet-800 border-violet-200'
+                                  : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            }`}
+                          >
+                            {ev.applicantCategoryLabel}
+                          </span>
+                        )}
                       </div>
+
+                      {ev.myEligibility && !ev.myEligibility.eligible && (
+                        <div className="text-[11px] font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1 inline-block">
+                          Ineligible: {ev.myEligibility.reason}
+                        </div>
+                      )}
 
                       <h3 className="text-lg font-semibold text-ink-primary">
                         {ev.title}
@@ -1361,9 +1380,17 @@ export function StudentPortal({
                       <button
                         type="button"
                         onClick={() => void openEventDetail(ev._id)}
-                        className="px-4 py-2 text-xs font-medium text-white bg-sage rounded-lg hover:bg-sage-hover transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        className={`px-4 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          ev.myEligibility && !ev.myEligibility.eligible && !ev.myRegistration
+                            ? 'bg-surface-muted text-ink-secondary border border-border-subtle hover:bg-canvas'
+                            : 'text-white bg-sage hover:bg-sage-hover'
+                        }`}
                       >
-                        {ev.myRegistration ? 'View Details' : 'View & Apply'}
+                        {ev.myRegistration
+                          ? 'View Details'
+                          : ev.myEligibility && !ev.myEligibility.eligible
+                            ? 'View Details (Not Eligible)'
+                            : 'View & Apply'}
                       </button>
                     </div>
                   </article>
@@ -2618,6 +2645,36 @@ export function StudentPortal({
                   </div>
                 )}
 
+                {detailEvent.applicantCategoryLabel && (
+                  <div className="text-xs text-ink-secondary flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-ink-primary">Who can apply:</span>
+                    <span
+                      className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${
+                        detailEvent.applicantCategory === 'students_only'
+                          ? 'bg-sky-50 text-sky-800 border-sky-200'
+                          : detailEvent.applicantCategory === 'non_students_only'
+                            ? 'bg-violet-50 text-violet-800 border-violet-200'
+                            : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      }`}
+                    >
+                      {detailEvent.applicantCategoryLabel}
+                    </span>
+                    {detailEvent.myEligibility && (
+                      <span
+                        className={`text-[11px] font-medium ${
+                          detailEvent.myEligibility.eligible
+                            ? 'text-emerald-800'
+                            : 'text-amber-900'
+                        }`}
+                      >
+                        {detailEvent.myEligibility.eligible
+                          ? 'You are eligible to apply.'
+                          : detailEvent.myEligibility.reason}
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 {modalNotice ? (
                   <div className="space-y-3">
                     <RegistrationNoticeCard
@@ -2674,6 +2731,27 @@ export function StudentPortal({
                         Reason: {detailEvent.myRegistration.rejectionReason}
                       </div>
                     )}
+                  </div>
+                ) : detailEvent.myEligibility && !detailEvent.myEligibility.eligible ? (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 space-y-2">
+                    <div className="text-xs font-semibold text-amber-900">
+                      Not Eligible to Apply
+                    </div>
+                    <p className="text-xs text-amber-900/90 leading-relaxed">
+                      {detailEvent.myEligibility.reason}
+                    </p>
+                    <div className="flex justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModalNotice(null);
+                          setDetailEvent(null);
+                        }}
+                        className="px-4 py-2 text-xs font-medium text-ink-secondary bg-surface border border-border-subtle rounded-lg cursor-pointer"
+                      >
+                        Close
+                      </button>
+                    </div>
                   </div>
                 ) : detailEvent.status !== 'published' ||
                   detailEvent.spotsRemaining <= 0 ||

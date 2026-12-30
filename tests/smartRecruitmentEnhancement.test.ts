@@ -429,6 +429,14 @@ describe('4. Sector Notifications, Deduplication & Opt-Out Enforcement', () => {
         {_id: envStu, email: 'e@test.com'},
       ])
     );
+    stub(StudentProfile, 'find', () =>
+      chain([
+        {userId: healthStu, graduationMonth: 5, graduationYear: 2028, skills: []},
+        {userId: optOutStu, graduationMonth: 5, graduationYear: 2028, skills: []},
+        {userId: envStu, graduationMonth: 5, graduationYear: 2028, skills: []},
+      ])
+    );
+    stub(Notification, 'countDocuments', async () => 0);
 
     const eventObj: any = {
       _id: evId,

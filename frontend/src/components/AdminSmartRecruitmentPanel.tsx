@@ -422,6 +422,100 @@ export const AdminSmartRecruitmentPanel: React.FC<AdminSmartRecruitmentPanelProp
                 </div>
               </div>
 
+              {(analytics.educationEngagement || analytics.applicantCategoryBreakdown) && (
+                <div className="grid lg:grid-cols-2 gap-4">
+                  {analytics.educationEngagement && (
+                    <div className="rounded-xl border border-border-subtle bg-surface p-5 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-sm font-semibold text-ink-primary">
+                          Education-Sector Graduate Engagement
+                        </h3>
+                        <span className="text-[11px] text-ink-secondary">
+                          Real records only
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+                        <div className="rounded-lg bg-canvas border border-border-subtle p-3">
+                          <div className="text-ink-secondary">Edu Students</div>
+                          <div className="text-lg font-semibold text-sky-800 tabular-nums">
+                            {analytics.educationEngagement.interestedStudents}
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-canvas border border-border-subtle p-3">
+                          <div className="text-ink-secondary">Edu Graduates</div>
+                          <div className="text-lg font-semibold text-violet-800 tabular-nums">
+                            {analytics.educationEngagement.interestedGraduates}
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-canvas border border-border-subtle p-3">
+                          <div className="text-ink-secondary">Edu Alerts Sent</div>
+                          <div className="text-lg font-semibold text-emerald-800 tabular-nums">
+                            {analytics.educationEngagement.notificationsSent}
+                          </div>
+                          <div className="text-[10px] text-ink-secondary">
+                            {analytics.educationEngagement.graduateNotificationsSent} to graduates
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-canvas border border-border-subtle p-3">
+                          <div className="text-ink-secondary">Delivered / Failed</div>
+                          <div className="text-base font-semibold text-ink-primary tabular-nums">
+                            {analytics.educationEngagement.notificationsDelivered} / {analytics.educationEngagement.notificationsFailed}
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-canvas border border-border-subtle p-3">
+                          <div className="text-ink-secondary">Edu Applications</div>
+                          <div className="text-base font-semibold text-ink-primary tabular-nums">
+                            {analytics.educationEngagement.educationStudentApplications} stu · {analytics.educationEngagement.educationGraduateApplications} grad
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-canvas border border-border-subtle p-3">
+                          <div className="text-ink-secondary">Attended (All)</div>
+                          <div className="text-base font-semibold text-ink-primary tabular-nums">
+                            {analytics.educationEngagement.attendedStudentCount} stu · {analytics.educationEngagement.attendedGraduateCount} grad
+                          </div>
+                        </div>
+                      </div>
+                      <div className="text-[11px] text-ink-secondary flex flex-wrap gap-x-4 gap-y-1">
+                        <span>Total applications: {analytics.educationEngagement.totalStudentApplications} students · {analytics.educationEngagement.totalGraduateApplications} graduates</span>
+                        <span>Completed programmes: {analytics.educationEngagement.completedProgrammes}</span>
+                        <span>Verified programme hours: {analytics.educationEngagement.totalVerifiedProgrammeHours}h</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {analytics.applicantCategoryBreakdown && (
+                    <div className="rounded-xl border border-border-subtle bg-surface p-5 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-sm font-semibold text-ink-primary">
+                          Applicant Categories &amp; Eligibility Rejections
+                        </h3>
+                        <span className="text-[11px] font-semibold text-amber-900">
+                          {analytics.eligibilityRejections?.total ?? 0} rejections
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-3 text-xs">
+                        <div className="rounded-lg bg-canvas border border-border-subtle p-3 space-y-1">
+                          <div className="font-semibold text-ink-primary">Events</div>
+                          <div className="flex justify-between"><span>Students only</span><span className="tabular-nums font-medium">{analytics.applicantCategoryBreakdown.events.students_only}</span></div>
+                          <div className="flex justify-between"><span>Non-students / Graduates</span><span className="tabular-nums font-medium">{analytics.applicantCategoryBreakdown.events.non_students_only}</span></div>
+                          <div className="flex justify-between"><span>Both</span><span className="tabular-nums font-medium">{analytics.applicantCategoryBreakdown.events.both}</span></div>
+                          <div className="flex justify-between text-amber-800"><span>Legacy defaulted</span><span className="tabular-nums font-medium">{analytics.applicantCategoryBreakdown.events.legacyDefaulted}</span></div>
+                          <div className="flex justify-between text-rose-800 pt-1 border-t border-border-subtle"><span>Eligibility rejections</span><span className="tabular-nums font-medium">{analytics.eligibilityRejections?.events ?? 0}</span></div>
+                        </div>
+                        <div className="rounded-lg bg-canvas border border-border-subtle p-3 space-y-1">
+                          <div className="font-semibold text-ink-primary">Programmes</div>
+                          <div className="flex justify-between"><span>Students only</span><span className="tabular-nums font-medium">{analytics.applicantCategoryBreakdown.programmes.students_only}</span></div>
+                          <div className="flex justify-between"><span>Non-students / Graduates</span><span className="tabular-nums font-medium">{analytics.applicantCategoryBreakdown.programmes.non_students_only}</span></div>
+                          <div className="flex justify-between"><span>Both</span><span className="tabular-nums font-medium">{analytics.applicantCategoryBreakdown.programmes.both}</span></div>
+                          <div className="flex justify-between text-amber-800"><span>Legacy defaulted</span><span className="tabular-nums font-medium">{analytics.applicantCategoryBreakdown.programmes.legacyDefaulted}</span></div>
+                          <div className="flex justify-between text-rose-800 pt-1 border-t border-border-subtle"><span>Eligibility rejections</span><span className="tabular-nums font-medium">{analytics.eligibilityRejections?.programmes ?? 0}</span></div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {(analytics.fullEvents.length > 0 || analytics.closedEvents.length > 0) && (
                 <div className="rounded-xl border border-border-subtle bg-surface p-5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">

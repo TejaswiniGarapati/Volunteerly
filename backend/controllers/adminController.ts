@@ -748,7 +748,8 @@ export async function recordNgoVerificationLog(
     sourceType: 'manual_fallback',
     verificationOrigin: 'manual_admin_review',
     isLiveVerification: false,
-    sourceLabel: `Manual Admin Verification (${verificationSource})`,
+    isDemoData: false,
+    sourceLabel: `Manual Document / Evidence Review (${verificationSource})`,
     officialSourceUrl: '',
     sourceLastUpdatedAt: '',
     referenceDetails,
@@ -973,6 +974,7 @@ export async function approveApplication(
   }
 
   let recipientName = user.email;
+  let approvalPolicyAudit: Record<string, unknown> | null = null;
 
   if (user.role === 'ngo') {
     const ngoProfile = await NgoProfile.findOne({userId: user._id});
@@ -992,6 +994,12 @@ export async function approveApplication(
       profile: ngoProfile,
       logsNewestFirst,
     });
+    approvalPolicyAudit = {
+      officialSourceCheckOptional: true,
+      primaryPolicyStatus: policy.primaryPolicyStatus,
+      hasDemoDataOnly: policy.hasDemoDataOnly,
+      hasConflict: policy.hasConflict,
+    };
 
     if (!policy.eligible) {
       res.status(400).json({
@@ -1107,6 +1115,7 @@ export async function approveApplication(
       tempPasswordExpiresAt,
       emailSent: emailDelivery.sent,
       emailError: emailDelivery.error || null,
+      ...(approvalPolicyAudit ? {verificationPolicy: approvalPolicyAudit} : {}),
     },
     ipAddress: req.ip || '',
   });

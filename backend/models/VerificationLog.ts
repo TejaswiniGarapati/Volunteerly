@@ -33,6 +33,7 @@ export type VerificationOrigin =
   | 'periodically_updated_dataset'
   | 'imported_dataset_snapshot'
   | 'manual_admin_review'
+  | 'demo_sample'
   | 'none';
 
 export type VerificationMode =
@@ -126,6 +127,7 @@ export interface IVerificationLog extends Document {
   sourceType: VerificationSourceType;
   verificationOrigin: VerificationOrigin;
   isLiveVerification: boolean;
+  isDemoData?: boolean;
   sourceLabel: string;
   officialSourceUrl: string;
   sourceLastUpdatedAt: string;
@@ -285,11 +287,16 @@ const verificationLogSchema = new Schema<IVerificationLog>(
         'periodically_updated_dataset',
         'imported_dataset_snapshot',
         'manual_admin_review',
+        'demo_sample',
         'none',
       ],
       default: 'none',
     },
     isLiveVerification: {
+      type: Boolean,
+      default: false,
+    },
+    isDemoData: {
       type: Boolean,
       default: false,
     },

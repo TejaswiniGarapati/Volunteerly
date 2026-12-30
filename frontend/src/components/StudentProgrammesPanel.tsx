@@ -23,6 +23,7 @@ import {
   type ProgrammeSessionDto,
 } from '../services/api';
 import {getTeachingExperienceLabel} from '../utils/volunteeringSectors';
+import {getApplicantCategoryMeta} from '../utils/applicantEligibility';
 
 type Tab = 'discover' | 'schedule' | 'attendance' | 'qr';
 
@@ -395,6 +396,11 @@ export function StudentProgrammesPanel({
                           <span className="px-2 py-0.5 text-[11px] font-medium rounded border border-border-subtle bg-surface-muted text-ink-primary">
                             {prog.sectorDisplay || prog.sector}
                           </span>
+                          <span
+                            className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${getApplicantCategoryMeta(prog.applicantCategory).badgeClass}`}
+                          >
+                            {prog.applicantCategoryLabel || getApplicantCategoryMeta(prog.applicantCategory).label}
+                          </span>
                           {prog.involvesChildren && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded border border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]">
                               <ShieldCheck className="h-3 w-3" />
@@ -487,6 +493,15 @@ export function StudentProgrammesPanel({
                         >
                           Application: {formatLabel(myApp.status)}
                         </span>
+                      ) : prog.myEligibility && !prog.myEligibility.eligible ? (
+                        <div className="space-y-1">
+                          <span className="inline-block px-2.5 py-1 text-xs font-medium rounded-lg border border-amber-200 bg-amber-50 text-amber-900">
+                            Not Eligible to Apply
+                          </span>
+                          <div className="text-[11px] text-amber-900/90 max-w-md">
+                            {prog.myEligibility.reason}
+                          </div>
+                        </div>
                       ) : (
                         <button
                           type="button"

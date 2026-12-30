@@ -10,6 +10,16 @@ import type {
 } from '../models/VerificationLog.ts';
 import type {StandardVerificationResult} from '../services/verification/types.ts';
 
+export const OFFICIAL_SOURCE_UNAVAILABLE_MESSAGE =
+  'Official source access is currently unavailable. Please proceed with manual document verification.';
+
+export type VerificationPolicyStatus =
+  | 'not_checked'
+  | 'source_unavailable'
+  | 'manual_verification_required'
+  | 'check_completed'
+  | 'evidence_reviewed';
+
 export interface PolicyLogLike {
   verificationSource: string;
   verificationMode?: string;
@@ -17,6 +27,8 @@ export interface PolicyLogLike {
   standardStatus?: StandardVerificationStatus | string | null;
   verificationOrigin?: VerificationOrigin | string;
   isLiveVerification?: boolean;
+  isDemoData?: boolean;
+  sourceLabel?: string;
   sourceLastUpdatedAt?: string;
   checkedByAdminId?: unknown;
   supportingEvidence?: string;
@@ -31,13 +43,25 @@ export interface PolicyLogLike {
 export interface ApprovalEligibilityReport {
   eligible: boolean;
   reason: string;
+  officialSourceCheckOptional: true;
+  hasDemoDataOnly: boolean;
   primaryStatus: StandardVerificationStatus | 'PENDING_REVIEW';
+  primaryPolicyStatus: VerificationPolicyStatus;
   secondaryStatuses: Array<{
     channel: 'ngo_darpan' | 'fcra_registry';
     source: string;
     status: StandardVerificationStatus | 'PENDING_REVIEW';
+    policyStatus: VerificationPolicyStatus;
   }>;
   hasConflict: boolean;
+}
+
+export function isDemoVerificationLog(log: PolicyLogLike | null | undefined): boolean {
+  if (!log) return false;
+  if (log.isDemoData === true) return true;
+  if (log.verificationOrigin === 'demo_sample') return true;
+  const label = `${log.sourceLabel || ''} ${log.adminRemarks || ''}`;
+  return /DEMO\s*\/\s*SAMPLE\s*DATA|\(Demo\)|Synthetic demo/i.test(label);
 }
 
 export function deriveStandardStatusFromLog(
@@ -75,6 +99,25 @@ export function isManualReviewLog(log: PolicyLogLike): boolean {
   );
 }
 
+export function derivePolicyStatusFromLog(
+  log: PolicyLogLike | null | undefined
+): VerificationPolicyStatus {
+  if (!log || isDemoVerificationLog(log)) {
+    return 'not_checked';
+  }
+  const std = deriveStandardStatusFromLog(log);
+  if (std === 'VERIFIED_MATCH') {
+    return isManualReviewLog(log) ? 'evidence_reviewed' : 'check_completed';
+  }
+  if (std === 'SOURCE_UNAVAILABLE') {
+    return 'source_unavailable';
+  }
+  if (std === 'MANUAL_VERIFICATION_REQUIRED' || std === 'MISMATCH') {
+    return 'manual_verification_required';
+  }
+  return 'not_checked';
+}
+
 export function buildVerificationLogDocument(params: {
   ngoUserId: mongoose.Types.ObjectId | string;
   ngoProfileId: mongoose.Types.ObjectId | string;
@@ -82,6 +125,7 @@ export function buildVerificationLogDocument(params: {
   result: StandardVerificationResult;
   automatedChecks: IAutomatedChecks;
   checkedByAdminId?: mongoose.Types.ObjectId | string | null;
+  isDemoData?: boolean;
 }) {
   const {result} = params;
   const verificationMode: VerificationMode =
@@ -110,6 +154,7 @@ export function buildVerificationLogDocument(params: {
     sourceType,
     verificationOrigin: result.verificationOrigin,
     isLiveVerification: result.isLiveVerification,
+    isDemoData: Boolean(params.isDemoData),
     sourceLabel: result.sourceName,
     officialSourceUrl: result.officialSourceUrl,
     sourceLastUpdatedAt: result.sourceDataLastUpdatedAt,
@@ -129,6 +174,17 @@ export function buildVerificationLogDocument(params: {
   };
 }
 
+/**
+ * Evaluates NGO approval eligibility under the Optional Official-Source Verification Policy.
+ *
+ * Official government registry checks (MCA, State Society, Trust Registry, NGO Darpan, FCRA)
+ * are strictly OPTIONAL supplementary tools. Missing checks, SOURCE_UNAVAILABLE,
+ * MANUAL_VERIFICATION_REQUIRED, or missing FCRA registration NEVER block NGO approval.
+ * Demo/sample records are never treated as authentic government verification results.
+ *
+ * Only an unresolved authentic MISMATCH discrepancy blocks approval until Admin resolves it
+ * via a documented manual verification review.
+ */
 export function evaluateNgoApprovalPolicy(params: {
   profile: Pick<
     INgoProfile,
@@ -137,6 +193,12 @@ export function evaluateNgoApprovalPolicy(params: {
   logsNewestFirst: PolicyLogLike[];
 }): ApprovalEligibilityReport {
   const {profile, logsNewestFirst} = params;
+
+  const nonPrecheckLogs = logsNewestFirst.filter(
+    (log) => log.verificationSource !== 'Automated Pre-Check'
+  );
+  const realLogs = nonPrecheckLogs.filter((log) => !isDemoVerificationLog(log));
+  const hasDemoDataOnly = nonPrecheckLogs.length > 0 && realLogs.length === 0;
 
   const hasSecondaryDarpan = Boolean(
     profile.organizationType !== 'NGO with NGO Darpan ID' &&
@@ -147,14 +209,12 @@ export function evaluateNgoApprovalPolicy(params: {
       profile.additionalRegistrations?.fcraRegistrationNumber?.trim()
   );
 
-  // Latest log per verification channel (logsNewestFirst is sorted createdAt: -1)
+  // Latest authentic (non-demo) log per verification channel
   let latestPrimary: PolicyLogLike | null = null;
   let latestSecondaryDarpan: PolicyLogLike | null = null;
   let latestSecondaryFcra: PolicyLogLike | null = null;
 
-  for (const log of logsNewestFirst) {
-    if (log.verificationSource === 'Automated Pre-Check') continue;
-
+  for (const log of realLogs) {
     if (hasSecondaryDarpan && log.verificationSource === 'NGO Darpan') {
       if (!latestSecondaryDarpan) latestSecondaryDarpan = log;
       continue;
@@ -171,6 +231,7 @@ export function evaluateNgoApprovalPolicy(params: {
   const primaryStatus: StandardVerificationStatus | 'PENDING_REVIEW' = latestPrimary
     ? deriveStandardStatusFromLog(latestPrimary)
     : 'PENDING_REVIEW';
+  const primaryPolicyStatus: VerificationPolicyStatus = derivePolicyStatusFromLog(latestPrimary);
 
   const secondaryStatuses: ApprovalEligibilityReport['secondaryStatuses'] = [];
   if (hasSecondaryDarpan) {
@@ -180,6 +241,7 @@ export function evaluateNgoApprovalPolicy(params: {
       status: latestSecondaryDarpan
         ? deriveStandardStatusFromLog(latestSecondaryDarpan)
         : 'PENDING_REVIEW',
+      policyStatus: derivePolicyStatusFromLog(latestSecondaryDarpan),
     });
   }
   if (hasSecondaryFcra) {
@@ -189,6 +251,7 @@ export function evaluateNgoApprovalPolicy(params: {
       status: latestSecondaryFcra
         ? deriveStandardStatusFromLog(latestSecondaryFcra)
         : 'PENDING_REVIEW',
+      policyStatus: derivePolicyStatusFromLog(latestSecondaryFcra),
     });
   }
 
@@ -206,73 +269,90 @@ export function evaluateNgoApprovalPolicy(params: {
     const names = mismatchedChannels.map((m) => m.label).join(', ');
     return {
       eligible: false,
+      officialSourceCheckOptional: true,
+      hasDemoDataOnly,
       hasConflict,
       primaryStatus,
+      primaryPolicyStatus,
       secondaryStatuses,
       reason: hasConflict
-        ? `Conflicting verification results: ${names} reported MISMATCH while another check passed. Resolve the discrepancy or record an explicit Administrator Manual Verification with remarks and supporting evidence before approval.`
-        : `Verification blocked: ${names} reported MISMATCH. Re-verify or record an Administrator Manual Verification with remarks and supporting evidence if resolved.`,
+        ? `Conflicting verification results: ${names} reported MISMATCH while another review passed. Resolve the discrepancy or record an explicit Administrator Manual Verification with remarks and supporting evidence before approval.`
+        : `Verification blocked: ${names} reported MISMATCH. Review the submitted documents and record an Administrator Manual Verification with remarks and supporting evidence if the discrepancy is resolved.`,
     };
   }
 
-  // Primary must be VERIFIED_MATCH (either from official matched dataset/API or manual admin verification with remarks+evidence)
-  if (primaryStatus !== 'VERIFIED_MATCH') {
+  if (primaryStatus === 'VERIFIED_MATCH') {
+    const isImportedSnapshotPrimary =
+      latestPrimary?.verificationOrigin === 'imported_dataset_snapshot';
+    const isManualEvidenceReviewed = primaryPolicyStatus === 'evidence_reviewed';
+    const detailSuffix = isManualEvidenceReviewed
+      ? ' (Evidence reviewed manually by Administrator).'
+      : isImportedSnapshotPrimary
+        ? ` (Non-live imported MCA snapshot dated ${
+            latestPrimary?.sourceLastUpdatedAt || 'unknown'
+          }${
+            latestPrimary?.officialQuery?.datasetCoverage
+              ? `, coverage: ${latestPrimary.officialQuery.datasetCoverage}`
+              : ''
+          }${
+            typeof latestPrimary?.officialQuery?.snapshotAgeDays === 'number'
+              ? `, ${latestPrimary.officialQuery.snapshotAgeDays} day(s) old`
+              : ''
+          } — never auto-approved; inspect uploaded documents before clicking Approve).`
+        : '.';
+
     return {
-      eligible: false,
+      eligible: true,
+      officialSourceCheckOptional: true,
+      hasDemoDataOnly,
       hasConflict: false,
       primaryStatus,
+      primaryPolicyStatus,
       secondaryStatuses,
       reason:
-        primaryStatus === 'SOURCE_UNAVAILABLE'
-          ? 'Primary source returned SOURCE_UNAVAILABLE (neither verified nor a mismatch). Run verification again or record a Manual Verification Decision with mandatory remarks and supporting evidence.'
-          : primaryStatus === 'MANUAL_VERIFICATION_REQUIRED'
-            ? 'Primary registration requires Manual Verification. Inspect private Cloudinary documents and record a Manual Verification Decision with mandatory remarks and supporting evidence.'
-            : 'Run "Official Source Pre-Checks" or record a Manual Verification Decision with mandatory remarks and supporting evidence before approval.',
+        secondaryStatuses.length > 0
+          ? `Ready for approval after document inspection. Primary review complete; optional secondary checks do not block approval${detailSuffix}`
+          : `Ready for approval after document inspection. Primary review complete with zero unresolved conflicts${detailSuffix}`,
     };
   }
 
-  // Claimed secondary registrations cannot be left unverified
-  const unverifiedSecondary = secondaryStatuses.filter(
-    (s) => s.status !== 'VERIFIED_MATCH'
-  );
-  if (unverifiedSecondary.length > 0) {
-    const labels = unverifiedSecondary
-      .map((s) => `${s.source} (${s.status})`)
-      .join(', ');
+  if (hasDemoDataOnly) {
     return {
-      eligible: false,
+      eligible: true,
+      officialSourceCheckOptional: true,
+      hasDemoDataOnly: true,
+      hasConflict: false,
+      primaryStatus: 'PENDING_REVIEW',
+      primaryPolicyStatus: 'not_checked',
+      secondaryStatuses,
+      reason:
+        'Only DEMO / SAMPLE DATA records are present (not authentic government verification). Official-source checks are optional — proceed with manual document verification before approving.',
+    };
+  }
+
+  if (primaryStatus === 'SOURCE_UNAVAILABLE' || primaryStatus === 'MANUAL_VERIFICATION_REQUIRED') {
+    return {
+      eligible: true,
+      officialSourceCheckOptional: true,
+      hasDemoDataOnly: false,
       hasConflict: false,
       primaryStatus,
+      primaryPolicyStatus,
       secondaryStatuses,
-      reason: `Primary registration is verified, but optional secondary registration(s) [${labels}] require either an official VERIFIED_MATCH or a Manual Verification Decision confirming the uploaded certificate with remarks and supporting evidence.`,
+      reason: `${OFFICIAL_SOURCE_UNAVAILABLE_MESSAGE} Official registry cross-checks are optional and do not block NGO approval once submitted documents are verified manually.`,
     };
   }
-
-  const isImportedSnapshotPrimary =
-    latestPrimary?.verificationOrigin === 'imported_dataset_snapshot';
-  const snapshotMetaSuffix = isImportedSnapshotPrimary
-    ? ` (Non-live imported MCA snapshot dated ${
-        latestPrimary?.sourceLastUpdatedAt || 'unknown'
-      }${
-        latestPrimary?.officialQuery?.datasetCoverage
-          ? `, coverage: ${latestPrimary.officialQuery.datasetCoverage}`
-          : ''
-      }${
-        typeof latestPrimary?.officialQuery?.snapshotAgeDays === 'number'
-          ? `, ${latestPrimary.officialQuery.snapshotAgeDays} day(s) old`
-          : ''
-      } — never auto-approved; inspect uploaded documents before clicking Approve).`
-    : '.';
 
   return {
     eligible: true,
+    officialSourceCheckOptional: true,
+    hasDemoDataOnly: false,
     hasConflict: false,
-    primaryStatus,
+    primaryStatus: 'PENDING_REVIEW',
+    primaryPolicyStatus: 'not_checked',
     secondaryStatuses,
     reason:
-      secondaryStatuses.length > 0
-        ? `Primary and all optional secondary registrations verified with zero unresolved conflicts${snapshotMetaSuffix}`
-        : `Primary registration verified with zero unresolved conflicts${snapshotMetaSuffix}`,
+      'Optional government registry cross-check has not been run (external access not configured). Please inspect the NGO registration proof, representative identity document, and signing-authority evidence manually before approving.',
   };
 }
 

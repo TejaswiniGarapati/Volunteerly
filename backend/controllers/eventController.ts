@@ -54,6 +54,14 @@ import {
   validateEventSectorInput,
 } from '../utils/volunteeringSectors.ts';
 import {
+  evaluateApplicantEligibility,
+  isValidApplicantCategory,
+  normalizeClassificationFilter,
+  resolveEffectiveApplicantCategory,
+  validateApplicantCategoryInput,
+  type ApplicantCategory,
+} from '../utils/applicantEligibility.ts';
+import {
   OFFLINE_APPLICATION_WINDOW_DAYS,
   OFFLINE_MIN_ADVANCE_DAYS,
   ONLINE_MIN_ADVANCE_DAYS,
@@ -305,9 +313,27 @@ export async function discoverEvents(
   const dateTo = optionalPlainString(req.query.dateTo);
   const openOnly = optionalPlainString(req.query.openOnly) === 'true';
   const statusParam = optionalPlainString(req.query.status);
+  const applicantCategoryParam = optionalPlainString(req.query.applicantCategory);
   const sortParam = optionalPlainString(req.query.sort) || 'startDate';
 
   const filter: Record<string, unknown> = {};
+  if (applicantCategoryParam && applicantCategoryParam !== 'all') {
+    if (!isValidApplicantCategory(applicantCategoryParam)) {
+      res.status(400).json({
+        success: false,
+        error: 'Invalid applicantCategory filter. Use students_only, non_students_only, or both.',
+      });
+      return;
+    }
+    if (applicantCategoryParam === 'both') {
+      filter.$and = [
+        ...(Array.isArray(filter.$and) ? filter.$and : []),
+        {$or: [{applicantCategory: 'both'}, {applicantCategory: {$exists: false}}, {applicantCategory: null}]},
+      ];
+    } else {
+      filter.applicantCategory = applicantCategoryParam;
+    }
+  }
 
   if (statusParam) {
     if (!['published', 'ongoing', 'completed'].includes(statusParam)) {
@@ -395,7 +421,7 @@ export async function discoverEvents(
   const ngoIds = [...new Set(events.map((e) => String(e.ngoUserId)))];
   const eventIds = events.map((e) => e._id);
 
-  const [ngoProfiles, myRegistrations] = await Promise.all([
+  const [ngoProfiles, myRegistrations, viewerStudentProfile] = await Promise.all([
     ngoIds.length > 0
       ? NgoProfile.find({userId: {$in: ngoIds}})
           .select('userId organizationName organizationType city state website')
@@ -407,7 +433,24 @@ export async function discoverEvents(
           eventId: {$in: eventIds},
         }).lean()
       : [],
+    req.authUser?.role === 'student'
+      ? StudentProfile.findOne({userId: req.authUser._id})
+          .select('graduationMonth graduationYear')
+          .lean()
+          .catch(() => null)
+      : null,
   ]);
+
+  const evalNow = new Date();
+  const viewerClassification: EducationClassification | null =
+    req.authUser?.role === 'student'
+      ? computeEducationClassification(
+          viewerStudentProfile?.graduationMonth ?? null,
+          viewerStudentProfile?.graduationYear ?? null,
+          evalNow,
+          env.platformTimezone
+        )
+      : null;
 
   const ngoMap = new Map(ngoProfiles.map((n) => [String(n.userId), n]));
   const regMap = new Map(myRegistrations.map((r) => [String(r.eventId), r]));
@@ -415,8 +458,17 @@ export async function discoverEvents(
   const items = events.map((ev) => {
     const ngo = ngoMap.get(String(ev.ngoUserId)) || null;
     const myReg = regMap.get(String(ev._id)) || null;
+    const resolvedCat = resolveEffectiveApplicantCategory(ev);
+    const myEligibility = viewerClassification
+      ? evaluateApplicantEligibility(resolvedCat.applicantCategory, viewerClassification)
+      : null;
     return {
       ...ev,
+      sectorDisplay: formatEventSectorDisplay(ev.sector, ev.sectorOtherDescription),
+      applicantCategory: resolvedCat.applicantCategory,
+      applicantCategoryLabel: resolvedCat.applicantCategoryLabel,
+      isLegacyApplicantCategory: resolvedCat.isLegacyDefaulted,
+      myEligibility,
       spotsRemaining: Math.max(0, ev.maxVolunteers - ev.registeredCount),
       ngo: ngo
         ? {
@@ -465,7 +517,7 @@ export async function getPublishedEventDetail(
     return;
   }
 
-  const [ngo, myReg] = await Promise.all([
+  const [ngo, myReg, viewerStudentProfile] = await Promise.all([
     NgoProfile.findOne({userId: event.ngoUserId})
       .select('userId organizationName organizationType city state website missionStatement')
       .lean(),
@@ -474,6 +526,12 @@ export async function getPublishedEventDetail(
           eventId: event._id,
           studentUserId: req.authUser._id,
         }).lean()
+      : null,
+    req.authUser?.role === 'student'
+      ? StudentProfile.findOne({userId: req.authUser._id})
+          .select('graduationMonth graduationYear')
+          .lean()
+          .catch(() => null)
       : null,
   ]);
 
@@ -557,11 +615,38 @@ export async function getPublishedEventDetail(
     });
   }
 
+  const resolvedCat = resolveEffectiveApplicantCategory(event);
+  const viewerClassification: EducationClassification | null =
+    req.authUser?.role === 'student'
+      ? computeEducationClassification(
+          viewerStudentProfile?.graduationMonth ?? null,
+          viewerStudentProfile?.graduationYear ?? null,
+          now,
+          env.platformTimezone
+        )
+      : null;
+  const myEligibility = viewerClassification
+    ? evaluateApplicantEligibility(resolvedCat.applicantCategory, viewerClassification)
+    : null;
+
+  if (!registrationNotice && myEligibility && !myEligibility.eligible) {
+    registrationNotice = buildRegistrationNotice({
+      code: 'NOT_ELIGIBLE',
+      eventTitle: event.title,
+      ngoName,
+      customMessage: myEligibility.reason,
+    });
+  }
+
   res.status(200).json({
     success: true,
     event: {
       ...event,
       sectorDisplay: formatEventSectorDisplay(event.sector, event.sectorOtherDescription),
+      applicantCategory: resolvedCat.applicantCategory,
+      applicantCategoryLabel: resolvedCat.applicantCategoryLabel,
+      isLegacyApplicantCategory: resolvedCat.isLegacyDefaulted,
+      myEligibility,
       spotsRemaining: Math.max(0, event.maxVolunteers - event.registeredCount),
       waitlistAvailable: waitlistEnabled && !isHardCapReached,
       registrationNotice,
@@ -718,6 +803,65 @@ export async function registerForEvent(
       error: 'Motivation note cannot exceed 500 characters.',
     });
     return;
+  }
+
+  // Strictly enforce event applicantCategory server-side using StudentProfile graduation data.
+  // NEVER trust any client-submitted educationClassification in req.body.
+  const resolvedCat = resolveEffectiveApplicantCategory(event);
+  if (resolvedCat.applicantCategory !== 'both') {
+    const classProfile = await StudentProfile.findOne({userId: studentUser._id})
+      .select('graduationMonth graduationYear')
+      .lean()
+      .catch(() => null);
+    const serverClassification = computeEducationClassification(
+      classProfile?.graduationMonth ?? null,
+      classProfile?.graduationYear ?? null,
+      now,
+      env.platformTimezone
+    );
+    const catCheck = evaluateApplicantEligibility(
+      resolvedCat.applicantCategory,
+      serverClassification
+    );
+    if (!catCheck.eligible) {
+      await Event.updateOne(
+        {_id: event._id},
+        {$inc: {eligibilityRejectionCount: 1}}
+      ).catch(() => undefined);
+      await AuditLog.create({
+        actorUserId: studentUser._id,
+        actorRole: 'student',
+        action: 'EVENT_ELIGIBILITY_REJECTED',
+        targetUserId: studentUser._id,
+        details: {
+          eventId: String(event._id),
+          eventTitle: event.title,
+          applicantCategory: resolvedCat.applicantCategory,
+          serverClassification,
+          reasonCode: catCheck.code,
+        },
+        ipAddress: req.ip || '',
+      }).catch(() => undefined);
+
+      const registrationNotice = buildRegistrationNotice({
+        code: 'NOT_ELIGIBLE',
+        eventTitle: event.title,
+        ngoName,
+        customMessage: catCheck.reason,
+      });
+      res.status(403).json({
+        success: false,
+        code: 'APPLICANT_CATEGORY_INELIGIBLE',
+        eligibilityCode: catCheck.code,
+        applicantCategory: resolvedCat.applicantCategory,
+        applicantCategoryLabel: resolvedCat.applicantCategoryLabel,
+        educationClassification: serverClassification,
+        educationClassificationLabel: catCheck.classificationLabel,
+        registrationNotice,
+        error: catCheck.reason,
+      });
+      return;
+    }
   }
 
   // Enforce mandatory eligibility criteria when configured on the event
@@ -1021,6 +1165,21 @@ export async function createNgoEvent(
     return;
   }
 
+  const applicantCategoryCheck = validateApplicantCategoryInput(body.applicantCategory, {
+    required: requestedStatus === 'published',
+  });
+  if (!applicantCategoryCheck.ok) {
+    res.status(400).json({
+      success: false,
+      code: 'APPLICANT_CATEGORY_REQUIRED',
+      error: applicantCategoryCheck.error,
+    });
+    return;
+  }
+  const initialApplicantCategory: ApplicantCategory =
+    applicantCategoryCheck.category ?? 'both';
+  const applicantCategoryDefaulted = applicantCategoryCheck.category === null;
+
   const ruleCheck = validateEventCoreRules({
     startDate,
     endDate,
@@ -1169,6 +1328,21 @@ export async function createNgoEvent(
           },
         ]
       : [],
+    applicantCategory: initialApplicantCategory,
+    applicantCategoryDefaulted,
+    applicantCategoryChangeHistory: applicantCategoryCheck.category
+      ? [
+          {
+            previousCategory: null,
+            newCategory: applicantCategoryCheck.category,
+            changedByUserId: ngoUser._id,
+            changedByRole: 'ngo',
+            note: 'Initial applicant category selected during event creation.',
+            changedAt: now,
+          },
+        ]
+      : [],
+    eligibilityRejectionCount: 0,
     location,
     isRemote,
     startDate,
@@ -1493,6 +1667,41 @@ export async function updateNgoEvent(
       });
       event.sectorChangeHistory = history.slice(-25);
       sectorChanged = true;
+    }
+  }
+  const prevApplicantCategory = event.applicantCategory ?? null;
+  const prevApplicantCategoryDefaulted = Boolean(event.applicantCategoryDefaulted);
+  let applicantCategoryChanged = false;
+  if ('applicantCategory' in body) {
+    const catCheck = validateApplicantCategoryInput(body.applicantCategory, {
+      required: event.status === 'published' || event.status === 'ongoing',
+    });
+    if (!catCheck.ok) {
+      res.status(400).json({
+        success: false,
+        code: 'INVALID_APPLICANT_CATEGORY',
+        error: catCheck.error,
+      });
+      return;
+    }
+    if (catCheck.category) {
+      if (catCheck.category !== prevApplicantCategory || prevApplicantCategoryDefaulted) {
+        event.applicantCategory = catCheck.category;
+        event.applicantCategoryDefaulted = false;
+        const catHistory = Array.isArray(event.applicantCategoryChangeHistory)
+          ? [...event.applicantCategoryChangeHistory]
+          : [];
+        catHistory.push({
+          previousCategory: prevApplicantCategoryDefaulted ? null : prevApplicantCategory,
+          newCategory: catCheck.category,
+          changedByUserId: ngoUser._id,
+          changedByRole: 'ngo',
+          note: 'Applicant category updated by organizing NGO. Existing applications preserved.',
+          changedAt: now,
+        });
+        event.applicantCategoryChangeHistory = catHistory.slice(-25);
+        applicantCategoryChanged = true;
+      }
     }
   }
   if ('location' in body) {
@@ -1823,6 +2032,23 @@ export async function updateNgoEvent(
     }
   }
 
+  if (applicantCategoryChanged) {
+    await AuditLog.create({
+      actorUserId: ngoUser._id,
+      actorRole: 'ngo',
+      action: 'EVENT_APPLICANT_CATEGORY_UPDATED',
+      targetUserId: ngoUser._id,
+      details: {
+        eventId: String(event._id),
+        title: event.title,
+        previousCategory: prevApplicantCategoryDefaulted ? null : prevApplicantCategory,
+        newCategory: event.applicantCategory ?? 'both',
+        existingApplicationsPreserved: true,
+      },
+      ipAddress: req.ip || '',
+    }).catch(() => undefined);
+  }
+
   await AuditLog.create({
     actorUserId: ngoUser._id,
     actorRole: 'ngo',
@@ -1948,6 +2174,17 @@ async function transitionOwnedEvent(
           success: false,
           code: 'EVENT_SECTOR_REQUIRED',
           error: publishSectorCheck.error,
+        });
+        return;
+      }
+
+      // Mandatory applicant category selection before publishing
+      if (event.applicantCategoryDefaulted === true || !isValidApplicantCategory(event.applicantCategory)) {
+        res.status(400).json({
+          success: false,
+          code: 'APPLICANT_CATEGORY_REQUIRED',
+          error:
+            'Please select "Who can apply for this event?" (Students only, Non-students / Graduates only, or Both students and non-students) before publishing.',
         });
         return;
       }
@@ -2136,24 +2373,23 @@ export async function listNgoEventRegistrations(
     }
   }
 
-  const classificationParam = optionalPlainString(req.query.classification);
-  if (
-    classificationParam &&
-    !['student', 'graduate', 'pending_graduation_info'].includes(classificationParam)
-  ) {
+  const rawClassParam = req.query.classification;
+  const normalizedClassFilter = normalizeClassificationFilter(rawClassParam);
+  if (normalizedClassFilter === 'invalid') {
     res.status(400).json({
       success: false,
-      error: 'Invalid classification filter. Use student, graduate, or pending_graduation_info.',
+      error: 'Invalid classification filter. Use all, student, graduate, or pending_graduation_info.',
     });
     return;
   }
+  const classificationParam = normalizedClassFilter;
 
   const allRegs = await Registration.find(filter)
     .sort({registeredAt: -1, createdAt: -1})
     .lean();
 
   const studentIds = allRegs.map((r) => r.studentUserId);
-  const [profiles, users] = await Promise.all([
+  const [profiles, users, preferences] = await Promise.all([
     studentIds.length > 0
       ? StudentProfile.find({userId: {$in: studentIds}})
           .select(
@@ -2166,15 +2402,23 @@ export async function listNgoEventRegistrations(
           .select('uniquePlatformId')
           .lean()
       : [],
+    studentIds.length > 0
+      ? StudentPreference.find({studentUserId: {$in: studentIds}})
+          .select('studentUserId interestedSectors teachingPreferences')
+          .lean()
+          .catch(() => [])
+      : [],
   ]);
 
   const profileMap = new Map(profiles.map((p) => [String(p.userId), p]));
   const userMap = new Map(users.map((u) => [String(u._id), u]));
+  const prefMap = new Map(preferences.map((p) => [String(p.studentUserId), p]));
   const evalNow = new Date();
 
   const enrichedAll = allRegs.map((reg) => {
     const profile = profileMap.get(String(reg.studentUserId)) || null;
     const u = userMap.get(String(reg.studentUserId)) || null;
+    const pref = prefMap.get(String(reg.studentUserId)) || null;
     const rawStatus = String(reg.status);
     const computedClassification: EducationClassification = profile
       ? computeEducationClassification(
@@ -2209,6 +2453,17 @@ export async function listNgoEventRegistrations(
             educationClassification: computedClassification,
             educationClassificationLabel:
               getEducationClassificationDisplayLabel(computedClassification),
+            interestedSectors: pref?.interestedSectors || [],
+            teachingPreferences: pref?.teachingPreferences
+              ? {
+                  subjects: pref.teachingPreferences.subjects || [],
+                  otherSubjectDescription: pref.teachingPreferences.otherSubjectDescription || '',
+                  classGroups: pref.teachingPreferences.classGroups || [],
+                  experienceLevel: pref.teachingPreferences.experienceLevel || null,
+                  preferredLanguages: pref.teachingPreferences.preferredLanguages || [],
+                  selfDeclared: true,
+                }
+              : null,
           }
         : null,
     };

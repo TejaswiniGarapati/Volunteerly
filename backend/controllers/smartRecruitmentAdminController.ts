@@ -2,14 +2,20 @@ import type {Response} from 'express';
 import mongoose from 'mongoose';
 import {env} from '../config/env.ts';
 import type {AuthenticatedRequest} from '../middleware/auth.ts';
+import {Attendance} from '../models/Attendance.ts';
 import {AuditLog} from '../models/AuditLog.ts';
 import {AutomationJobState} from '../models/AutomationJobState.ts';
+import {CommunityProgramme} from '../models/CommunityProgramme.ts';
 import {Event} from '../models/Event.ts';
 import {NgoProfile} from '../models/NgoProfile.ts';
+import {Notification} from '../models/Notification.ts';
 import {NotificationLog} from '../models/NotificationLog.ts';
+import {ProgrammeApplication} from '../models/ProgrammeApplication.ts';
+import {Registration} from '../models/Registration.ts';
 import {StudentPreference} from '../models/StudentPreference.ts';
 import {StudentProfile} from '../models/StudentProfile.ts';
 import {User} from '../models/User.ts';
+import {resolveEffectiveApplicantCategory} from '../utils/applicantEligibility.ts';
 import {
   GRADUATION_CLASSIFICATION_JOB_KEY,
   runDailyGraduationClassificationJob,
@@ -459,14 +465,19 @@ export async function getAdminSmartRecruitmentAnalytics(
     notifLogs,
     recentAuditLogs,
     jobState,
+    programmes,
+    registrations,
+    progApps,
+    attendanceRows,
+    eduNotifications,
   ] = await Promise.all([
     StudentProfile.find({})
-      .select('graduationMonth graduationYear educationClassification graduationReviewStatus')
+      .select('userId graduationMonth graduationYear educationClassification graduationReviewStatus')
       .lean(),
-    StudentPreference.find({}).select('interestedSectors').lean(),
+    StudentPreference.find({}).select('studentUserId interestedSectors').lean(),
     Event.find({})
       .select(
-        'ngoUserId title sector sectorOtherDescription sectorClassificationStatus status recruitmentStatus maxVolunteers overflowBuffer registeredCount registrationDeadline extendedApplicationCloseAt applicationCloseAt startDate endDate createdAt'
+        'ngoUserId title sector sectorOtherDescription sectorClassificationStatus applicantCategory applicantCategoryDefaulted eligibilityRejectionCount status recruitmentStatus maxVolunteers overflowBuffer registeredCount registrationDeadline extendedApplicationCloseAt applicationCloseAt startDate endDate createdAt'
       )
       .sort({createdAt: -1})
       .lean(),
@@ -481,15 +492,44 @@ export async function getAdminSmartRecruitmentAnalytics(
           'EVENT_SECTOR_UPDATED',
           'ADMIN_EVENT_SECTOR_CLASSIFIED',
           'EVENT_SECTOR_NOTIFICATIONS_DISPATCHED',
+          'EVENT_APPLICANT_CATEGORY_UPDATED',
+          'PROGRAMME_APPLICANT_CATEGORY_UPDATED',
+          'EVENT_ELIGIBILITY_REJECTED',
+          'PROGRAMME_ELIGIBILITY_REJECTED',
         ],
       },
     })
       .sort({createdAt: -1})
-      .limit(30)
+      .limit(50)
       .lean(),
     AutomationJobState.findOne({jobKey: GRADUATION_CLASSIFICATION_JOB_KEY})
       .select('status lastRunAt nextRunAt lastSummary lastError totalRuns')
       .lean(),
+    Promise.resolve(
+      CommunityProgramme.find({})
+        .select('sector applicantCategory applicantCategoryDefaulted eligibilityRejectionCount status totalVerifiedHours approvedVolunteerCount')
+        .lean()
+    ).catch(() => []),
+    Promise.resolve(
+      Registration.find({})
+        .select('eventId studentUserId status')
+        .lean()
+    ).catch(() => []),
+    Promise.resolve(
+      ProgrammeApplication.find({})
+        .select('programmeId studentUserId status totalVerifiedHours')
+        .lean()
+    ).catch(() => []),
+    Promise.resolve(
+      Attendance.find({status: {$in: ['present', 'verified']}} as Record<string, unknown>)
+        .select('eventId studentUserId status')
+        .lean()
+    ).catch(() => []),
+    Promise.resolve(
+      Notification.find({'metadata.sector': 'Education'})
+        .select('emailSent emailError metadata createdAt')
+        .lean()
+    ).catch(() => []),
   ]);
 
   const ngoUserIds = [...new Set(events.map((e) => String(e.ngoUserId)))];
@@ -508,6 +548,7 @@ export async function getAdminSmartRecruitmentAnalytics(
     pending_graduation_info: 0,
     pendingReview: 0,
   };
+  const userClassificationMap = new Map<string, EducationClassification>();
   for (const p of profiles) {
     const computed = computeEducationClassification(
       p.graduationMonth ?? null,
@@ -516,6 +557,9 @@ export async function getAdminSmartRecruitmentAnalytics(
       env.platformTimezone
     );
     classifications[computed] += 1;
+    if (p.userId) {
+      userClassificationMap.set(String(p.userId), computed);
+    }
     if (p.graduationReviewStatus === 'pending_review') {
       classifications.pendingReview += 1;
     }
@@ -634,6 +678,109 @@ export async function getAdminSmartRecruitmentAnalytics(
     }
   }
 
+  // Real-DB aggregations for applicant categories & Education graduate engagement (zero fabricated data)
+  const eventCategoryCounts = {
+    students_only: 0,
+    non_students_only: 0,
+    both: 0,
+    legacyDefaulted: 0,
+  };
+  let eventEligibilityRejections = 0;
+  const educationEventIds = new Set<string>();
+  for (const ev of events) {
+    const resolved = resolveEffectiveApplicantCategory(ev);
+    eventCategoryCounts[resolved.applicantCategory] += 1;
+    if (resolved.isLegacyDefaulted) eventCategoryCounts.legacyDefaulted += 1;
+    eventEligibilityRejections += Number(ev.eligibilityRejectionCount || 0);
+    if (ev.sector === 'Education') educationEventIds.add(String(ev._id));
+  }
+
+  const programmeCategoryCounts = {
+    students_only: 0,
+    non_students_only: 0,
+    both: 0,
+    legacyDefaulted: 0,
+  };
+  let programmeEligibilityRejections = 0;
+  let completedProgrammes = 0;
+  let totalVerifiedProgrammeHours = 0;
+  const educationProgrammeIds = new Set<string>();
+  for (const prog of programmes) {
+    const resolved = resolveEffectiveApplicantCategory(prog);
+    programmeCategoryCounts[resolved.applicantCategory] += 1;
+    if (resolved.isLegacyDefaulted) programmeCategoryCounts.legacyDefaulted += 1;
+    programmeEligibilityRejections += Number(prog.eligibilityRejectionCount || 0);
+    if (prog.status === 'completed') completedProgrammes += 1;
+    totalVerifiedProgrammeHours += Number(prog.totalVerifiedHours || 0);
+    if (prog.sector === 'Education') educationProgrammeIds.add(String(prog._id));
+  }
+
+  let educationInterestedStudents = 0;
+  let educationInterestedGraduates = 0;
+  let educationInterestedPending = 0;
+  for (const pref of prefs) {
+    const list = Array.isArray(pref.interestedSectors) ? pref.interestedSectors : [];
+    if (!list.includes('Education')) continue;
+    const cls = pref.studentUserId
+      ? userClassificationMap.get(String(pref.studentUserId)) || 'pending_graduation_info'
+      : 'pending_graduation_info';
+    if (cls === 'student') educationInterestedStudents += 1;
+    else if (cls === 'graduate') educationInterestedGraduates += 1;
+    else educationInterestedPending += 1;
+  }
+
+  let studentEventApplications = 0;
+  let graduateEventApplications = 0;
+  let pendingClassEventApplications = 0;
+  let educationStudentApplications = 0;
+  let educationGraduateApplications = 0;
+  for (const reg of registrations) {
+    if (reg.status === 'cancelled') continue;
+    const cls = userClassificationMap.get(String(reg.studentUserId)) || 'pending_graduation_info';
+    if (cls === 'student') studentEventApplications += 1;
+    else if (cls === 'graduate') graduateEventApplications += 1;
+    else pendingClassEventApplications += 1;
+    if (educationEventIds.has(String(reg.eventId))) {
+      if (cls === 'student') educationStudentApplications += 1;
+      else if (cls === 'graduate') educationGraduateApplications += 1;
+    }
+  }
+
+  let studentProgrammeApplications = 0;
+  let graduateProgrammeApplications = 0;
+  for (const app of progApps) {
+    if (app.status === 'withdrawn') continue;
+    const cls = userClassificationMap.get(String(app.studentUserId)) || 'pending_graduation_info';
+    if (cls === 'student') studentProgrammeApplications += 1;
+    else if (cls === 'graduate') graduateProgrammeApplications += 1;
+    if (educationProgrammeIds.has(String(app.programmeId))) {
+      if (cls === 'student') educationStudentApplications += 1;
+      else if (cls === 'graduate') educationGraduateApplications += 1;
+    }
+  }
+
+  let attendedStudentCount = 0;
+  let attendedGraduateCount = 0;
+  for (const att of attendanceRows) {
+    const cls = userClassificationMap.get(String(att.studentUserId)) || 'pending_graduation_info';
+    if (cls === 'student') attendedStudentCount += 1;
+    else if (cls === 'graduate') attendedGraduateCount += 1;
+  }
+
+  let educationNotificationsSent = 0;
+  let educationNotificationsDelivered = 0;
+  let educationNotificationsFailed = 0;
+  let graduateEducationNotificationsSent = 0;
+  for (const n of eduNotifications) {
+    educationNotificationsSent += 1;
+    if (n.emailSent) educationNotificationsDelivered += 1;
+    else if (n.emailError) educationNotificationsFailed += 1;
+    const meta = (n.metadata || {}) as Record<string, unknown>;
+    if (meta.recipientClassification === 'graduate') {
+      graduateEducationNotificationsSent += 1;
+    }
+  }
+
   res.status(200).json({
     success: true,
     timezone: env.platformTimezone,
@@ -661,6 +808,33 @@ export async function getAdminSmartRecruitmentAnalytics(
       totalNotified: totalSectorNotificationsSent,
       totalSkippedOptOut: totalSectorOptOuts,
       totalSkippedDuplicate: totalSectorDuplicatesSkipped,
+    },
+    educationEngagement: {
+      interestedStudents: educationInterestedStudents,
+      interestedGraduates: educationInterestedGraduates,
+      interestedPending: educationInterestedPending,
+      notificationsSent: educationNotificationsSent,
+      notificationsDelivered: educationNotificationsDelivered,
+      notificationsFailed: educationNotificationsFailed,
+      graduateNotificationsSent: graduateEducationNotificationsSent,
+      educationStudentApplications,
+      educationGraduateApplications,
+      totalStudentApplications: studentEventApplications + studentProgrammeApplications,
+      totalGraduateApplications: graduateEventApplications + graduateProgrammeApplications,
+      totalPendingClassApplications: pendingClassEventApplications,
+      attendedStudentCount,
+      attendedGraduateCount,
+      completedProgrammes,
+      totalVerifiedProgrammeHours: Math.round(totalVerifiedProgrammeHours * 100) / 100,
+    },
+    applicantCategoryBreakdown: {
+      events: eventCategoryCounts,
+      programmes: programmeCategoryCounts,
+    },
+    eligibilityRejections: {
+      events: eventEligibilityRejections,
+      programmes: programmeEligibilityRejections,
+      total: eventEligibilityRejections + programmeEligibilityRejections,
     },
     recentAuditHistory: recentAuditLogs.map((log) => ({
       _id: String(log._id),

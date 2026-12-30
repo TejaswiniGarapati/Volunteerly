@@ -56,7 +56,68 @@ function resolveStandardStatus(
   }
 }
 
+function isDemoLog(log: VerificationLogDto): boolean {
+  if (log.isDemoData === true || log.verificationOrigin === 'demo_sample') {
+    return true;
+  }
+  const text = `${log.sourceLabel || ''} ${log.adminRemarks || ''}`;
+  return /DEMO\s*\/\s*SAMPLE\s*DATA|\(Demo\)|Synthetic demo/i.test(text);
+}
+
+function formatPolicyStatusLabel(status?: string | null): string {
+  switch (status) {
+    case 'evidence_reviewed':
+      return 'Evidence reviewed';
+    case 'check_completed':
+      return 'Check completed';
+    case 'source_unavailable':
+      return 'Source unavailable';
+    case 'manual_verification_required':
+      return 'Manual verification required';
+    case 'not_checked':
+    default:
+      return 'Not checked';
+  }
+}
+
+function getPolicyStatusBadgeClass(status?: string | null): string {
+  switch (status) {
+    case 'evidence_reviewed':
+    case 'check_completed':
+      return 'bg-[#F0FDF4] text-[#166534] border-[#BBF7D0]';
+    case 'source_unavailable':
+      return 'bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]';
+    case 'manual_verification_required':
+      return 'bg-[#EFF6FF] text-[#1E40AF] border-[#BFDBFE]';
+    case 'not_checked':
+    default:
+      return 'bg-surface-muted text-ink-secondary border-border-subtle';
+  }
+}
+
+function derivePolicyStatusFromLogDto(log: VerificationLogDto): string {
+  if (isDemoLog(log)) return 'not_checked';
+  const std = resolveStandardStatus(log);
+  if (std === 'VERIFIED_MATCH') {
+    return log.verificationOrigin === 'manual_admin_review' ||
+      log.verificationMode === 'manual_fallback'
+      ? 'evidence_reviewed'
+      : 'check_completed';
+  }
+  if (std === 'SOURCE_UNAVAILABLE') return 'source_unavailable';
+  if (std === 'MANUAL_VERIFICATION_REQUIRED' || std === 'MISMATCH') {
+    return 'manual_verification_required';
+  }
+  return 'not_checked';
+}
+
 function getOriginBadge(log: VerificationLogDto): {label: string; tone: string} {
+  if (isDemoLog(log)) {
+    return {
+      label: 'DEMO / SAMPLE DATA · Not Authentic Government Verification',
+      tone: 'bg-[#F5F3FF] text-[#5B21B6] border-[#DDD6FE]',
+    };
+  }
   const origin: VerificationOrigin | undefined = log.verificationOrigin;
   if (origin === 'live_api' && log.isLiveVerification) {
     return {
@@ -88,12 +149,12 @@ function getOriginBadge(log: VerificationLogDto): {label: string; tone: string} 
     log.verificationMode === 'manual_fallback'
   ) {
     return {
-      label: 'Administrator Manual Verification',
-      tone: 'bg-surface-muted text-ink-primary border-border-subtle',
+      label: 'Manual Document / Evidence Review',
+      tone: 'bg-[#F0FDF4] text-[#166534] border-[#BBF7D0]',
     };
   }
   return {
-    label: 'Automated Check · No Live Public API',
+    label: 'Optional Check · External Access Not Configured',
     tone: 'bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]',
   };
 }
@@ -728,10 +789,7 @@ export function AdminVerificationDashboard({
     selected?.user.role === 'ngo'
       ? approvalEligibility
         ? approvalEligibility.eligible
-        : Boolean(
-            latestPrimaryLog &&
-              resolveStandardStatus(latestPrimaryLog) === 'VERIFIED_MATCH'
-          )
+        : true
       : true;
 
   return (
@@ -1521,58 +1579,109 @@ export function AdminVerificationDashboard({
                     <div className="flex items-center gap-2">
                       <ShieldCheck className="h-4 w-4 text-sage" />
                       <h3 className="text-sm font-semibold text-ink-primary">
-                        Multi-Source Official Registry Verification
+                        Optional Government Registry Cross-Check – External Access Not Configured
                       </h3>
                     </div>
                     <span className="text-[11px] font-mono text-ink-secondary">
-                      Manual Official-Source Review · Format Checks &amp; Imported Snapshot
+                      Supplementary Tool · Optional Only
                     </span>
+                  </div>
+
+                  {/* External Access Unavailable Notice */}
+                  <div className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] p-3 text-xs text-[#92400E] space-y-1">
+                    <div className="font-semibold">
+                      Official source access is currently unavailable. Please proceed with manual document verification.
+                    </div>
+                    <p>
+                      MCA, State Society, Trust Registry, NGO Darpan, and FCRA checks are{' '}
+                      <strong>optional</strong> and never required for NGO registration, document
+                      submission, verification, or approval. FCRA verification is optional and
+                      applicable only where relevant — domestic NGOs are never blocked without FCRA
+                      registration.
+                    </p>
                   </div>
 
                   {/* Approval Policy Status Banner */}
                   {approvalEligibility && (
                     <div
-                      className={`rounded-lg border p-3 text-xs space-y-1.5 ${
-                        approvalEligibility.eligible
-                          ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#166534]'
-                          : approvalEligibility.hasConflict
-                            ? 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]'
-                            : 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]'
+                      className={`rounded-lg border p-3 text-xs space-y-2 ${
+                        !approvalEligibility.eligible
+                          ? 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]'
+                          : approvalEligibility.hasDemoDataOnly
+                            ? 'border-[#DDD6FE] bg-[#F5F3FF] text-[#5B21B6]'
+                            : 'border-[#BBF7D0] bg-[#F0FDF4] text-[#166534]'
                       }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
                         <span>
-                          {approvalEligibility.eligible
-                            ? 'Approval Policy: Eligible for Approval'
-                            : approvalEligibility.hasConflict
-                              ? 'Approval Policy: Conflict Detected (Blocked)'
-                              : 'Approval Policy: Pending Verification Requirements'}
+                          {!approvalEligibility.eligible
+                            ? 'Approval Blocked: Unresolved Discrepancy (Mismatch)'
+                            : approvalEligibility.hasDemoDataOnly
+                              ? 'DEMO / SAMPLE DATA Present · Proceed with Manual Document Verification'
+                              : 'Manual Document Verification Ready (Registry Checks Optional)'}
                         </span>
-                        <span className="font-mono text-[11px]">
-                          Primary: {approvalEligibility.primaryStatus}
-                          {approvalEligibility.secondaryStatuses.map(
-                            (s) => ` · ${s.source}: ${s.status}`
-                          )}
+                        <span
+                          className={`px-2 py-0.5 rounded border text-[11px] font-medium ${getPolicyStatusBadgeClass(
+                            approvalEligibility.primaryPolicyStatus
+                          )}`}
+                        >
+                          Primary: {formatPolicyStatusLabel(approvalEligibility.primaryPolicyStatus)}
                         </span>
                       </div>
                       <p>{approvalEligibility.reason}</p>
+                      <div className="flex flex-wrap gap-1.5 pt-1 text-[10px]">
+                        {[
+                          'not_checked',
+                          'source_unavailable',
+                          'manual_verification_required',
+                          'check_completed',
+                          'evidence_reviewed',
+                        ].map((statusKey) => {
+                          const isCurrent =
+                            (approvalEligibility.primaryPolicyStatus || 'not_checked') === statusKey;
+                          return (
+                            <span
+                              key={statusKey}
+                              className={`px-2 py-0.5 rounded border ${
+                                isCurrent
+                                  ? `${getPolicyStatusBadgeClass(statusKey)} font-semibold ring-1 ring-current/30`
+                                  : 'bg-surface/60 text-ink-secondary border-border-subtle opacity-70'
+                              }`}
+                            >
+                              {formatPolicyStatusLabel(statusKey)}
+                            </span>
+                          );
+                        })}
+                      </div>
+                      {approvalEligibility.secondaryStatuses.length > 0 && (
+                        <div className="flex flex-wrap gap-2 pt-1 text-[11px]">
+                          {approvalEligibility.secondaryStatuses.map((s) => (
+                            <span
+                              key={s.channel}
+                              className="px-2 py-0.5 rounded border border-border-subtle bg-surface text-ink-secondary"
+                            >
+                              Optional {s.source}:{' '}
+                              <strong className="text-ink-primary">
+                                {formatPolicyStatusLabel(s.policyStatus)}
+                              </strong>
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
 
-                  {/* Official Source Pre-Check Controls */}
+                  {/* Optional Registry Cross-Check Controls */}
                   <div className="rounded-lg border border-border-subtle bg-canvas p-4 space-y-3">
                     <div className="text-xs text-ink-secondary leading-relaxed">
                       <strong className="text-ink-primary">
-                        Manual Official-Source Verification Policy:
+                        Optional Supplementary Tool:
                       </strong>{' '}
-                      Runs format validation, optional admin-imported MCA dataset lookup, and links
-                      official government portals (MCA, NGO Darpan, State Registrars, Charity
-                      Commissioner, MHA FCRA). Live NGO Darpan/FCRA APIs are disabled; FCRA remains
-                      strictly optional for domestic NGOs. Sources returning{' '}
-                      <span className="font-mono">SOURCE_UNAVAILABLE</span> or{' '}
-                      <span className="font-mono">MANUAL_VERIFICATION_REQUIRED</span> require an
-                      audited administrator review with remarks and supporting evidence before
-                      approval.
+                      These buttons validate identifier format, check an admin-imported MCA snapshot
+                      (if uploaded), and link official portals for reference. Dummy or sample records
+                      are clearly marked <span className="font-mono">DEMO / SAMPLE DATA</span> and
+                      are never treated as authentic government verification or used to auto-approve
+                      NGOs.
                     </div>
 
                     <div className="flex flex-col sm:flex-row gap-2">
@@ -1590,11 +1699,11 @@ export function AdminVerificationDashboard({
                         type="button"
                         disabled={officialCheckRunning}
                         onClick={() => void handleRunOfficialVerification('all')}
-                        className="px-4 py-1.5 text-xs font-medium text-white bg-sage rounded-md hover:bg-sage-hover disabled:opacity-60 whitespace-nowrap cursor-pointer"
+                        className="px-4 py-1.5 text-xs font-medium text-ink-primary bg-surface-muted border border-border-subtle rounded-md hover:bg-canvas disabled:opacity-60 whitespace-nowrap cursor-pointer"
                       >
                         {officialCheckRunning
-                          ? 'Running Official Pre-Checks...'
-                          : 'Run Official Source Pre-Checks'}
+                          ? 'Running Optional Cross-Checks...'
+                          : 'Run Optional Cross-Checks'}
                       </button>
                     </div>
 
@@ -1605,7 +1714,7 @@ export function AdminVerificationDashboard({
                         onClick={() => void handleRunOfficialVerification('mca_datagovin')}
                         className="px-2.5 py-1 rounded border border-border-subtle bg-surface-muted text-ink-secondary hover:text-ink-primary cursor-pointer"
                       >
-                        MCA Format &amp; Snapshot Check
+                        Optional: MCA Format &amp; Snapshot Check
                       </button>
                       <button
                         type="button"
@@ -1613,7 +1722,7 @@ export function AdminVerificationDashboard({
                         onClick={() => void handleRunOfficialVerification('state_society')}
                         className="px-2.5 py-1 rounded border border-border-subtle bg-surface-muted text-ink-secondary hover:text-ink-primary cursor-pointer"
                       >
-                        State Society Pre-Check
+                        Optional: State Society Check
                       </button>
                       <button
                         type="button"
@@ -1621,7 +1730,7 @@ export function AdminVerificationDashboard({
                         onClick={() => void handleRunOfficialVerification('trust_registry')}
                         className="px-2.5 py-1 rounded border border-border-subtle bg-surface-muted text-ink-secondary hover:text-ink-primary cursor-pointer"
                       >
-                        Trust Registry Pre-Check
+                        Optional: Trust Registry Check
                       </button>
                       <button
                         type="button"
@@ -1629,7 +1738,7 @@ export function AdminVerificationDashboard({
                         onClick={() => void handleRunOfficialVerification('ngo_darpan')}
                         className="px-2.5 py-1 rounded border border-border-subtle bg-surface-muted text-ink-secondary hover:text-ink-primary cursor-pointer"
                       >
-                        NGO Darpan Pre-Check
+                        Optional: NGO Darpan Check
                       </button>
                       <button
                         type="button"
@@ -1637,7 +1746,7 @@ export function AdminVerificationDashboard({
                         onClick={() => void handleRunOfficialVerification('fcra_registry')}
                         className="px-2.5 py-1 rounded border border-border-subtle bg-surface-muted text-ink-secondary hover:text-ink-primary cursor-pointer"
                       >
-                        FCRA Pre-Check
+                        Optional: FCRA Check (If Applicable)
                       </button>
                     </div>
                   </div>
@@ -1707,11 +1816,13 @@ export function AdminVerificationDashboard({
 
                           <div className="flex flex-col items-end gap-1.5 shrink-0">
                             <span
-                              className={`px-2 py-0.5 rounded border font-mono text-[11px] font-medium ${getStatusBadgeClass(
-                                stdStatus
+                              className={`px-2 py-0.5 rounded border text-[11px] font-medium ${getPolicyStatusBadgeClass(
+                                derivePolicyStatusFromLogDto(log)
                               )}`}
                             >
-                              {stdStatus}
+                              {isDemoLog(log)
+                                ? 'DEMO / SAMPLE DATA'
+                                : formatPolicyStatusLabel(derivePolicyStatusFromLogDto(log))}
                             </span>
                             <span
                               className={`px-2 py-0.5 rounded border text-[10px] font-medium ${originBadge.tone}`}
@@ -1919,11 +2030,19 @@ export function AdminVerificationDashboard({
                                   </td>
                                   <td className="py-2 px-2.5 align-top whitespace-nowrap">
                                     <span
-                                      className={`inline-block px-1.5 py-0.5 rounded border font-mono text-[10px] ${getStatusBadgeClass(
-                                        histStatus
-                                      )}`}
+                                      className={`inline-block px-1.5 py-0.5 rounded border text-[10px] font-medium ${
+                                        isDemoLog(hist)
+                                          ? 'bg-[#F5F3FF] text-[#5B21B6] border-[#DDD6FE]'
+                                          : getPolicyStatusBadgeClass(
+                                              derivePolicyStatusFromLogDto(hist)
+                                            )
+                                      }`}
                                     >
-                                      {histStatus}
+                                      {isDemoLog(hist)
+                                        ? 'DEMO / SAMPLE DATA'
+                                        : formatPolicyStatusLabel(
+                                            derivePolicyStatusFromLogDto(hist)
+                                          )}
                                     </span>
                                   </td>
                                   <td className="py-2 px-2.5 text-ink-secondary align-top">
@@ -2112,9 +2231,9 @@ export function AdminVerificationDashboard({
                   />
 
                   {selected.user.role === 'ngo' && !ngoConfirmedForApproval && (
-                    <p className="text-xs text-[#D97706]">
+                    <p className="text-xs text-[#DC2626]">
                       {approvalEligibility?.reason ||
-                        'Approval is locked until primary and any optional secondary registrations are verified with no unresolved conflicts.'}
+                        'Approval is paused due to an unresolved verification discrepancy.'}
                     </p>
                   )}
 

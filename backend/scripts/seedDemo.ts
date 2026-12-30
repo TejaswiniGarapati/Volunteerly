@@ -625,29 +625,30 @@ export async function runDemoSeed(options?: {
               : 'NGO Darpan',
         verificationMode: isApproved ? 'manual_fallback' : 'automated_precheck',
         sourceType: isApproved ? 'manual_fallback' : 'internal_precheck',
-        verificationOrigin: isApproved ? 'manual_admin_review' : 'none',
+        verificationOrigin: 'demo_sample',
         isLiveVerification: false,
+        isDemoData: true,
         sourceLabel: isApproved
-          ? 'Administrator Manual Official-Source Verification (Demo)'
-          : 'Automated Pre-Check Pending Manual Review (Demo)',
+          ? 'DEMO / SAMPLE DATA — Not Authentic Government Verification'
+          : 'DEMO / SAMPLE DATA — Optional Registry Check Not Run',
         officialSourceUrl: isSec8 ? 'https://www.mca.gov.in/' : 'https://ngodarpan.gov.in/',
-        referenceDetails: `Verified ref ${profile.registrationNumber}`,
+        referenceDetails: `DEMO / SAMPLE DATA: ref ${profile.registrationNumber}`,
         supportingEvidence: isApproved
-          ? 'Synthetic demo certificate of registration & signatory letter reviewed.'
-          : 'Pending manual official-source check by admin.',
+          ? 'DEMO / SAMPLE DATA: synthetic certificate of registration & signatory letter placeholder.'
+          : 'DEMO / SAMPLE DATA: awaiting manual document review (official source access not configured).',
         automatedChecks: {
           regFormatValid: true,
           duplicateRegFound: false,
           docsUploadedValid: true,
-          notes: 'Synthetic demo registration pre-check passed.',
+          notes: 'DEMO / SAMPLE DATA: synthetic registration pre-check placeholder.',
           checkedAt: daysFromNow(-38),
         },
         dateChecked: daysFromNow(-37),
         verificationResult: isApproved ? 'verified' : 'pending_review',
         standardStatus: isApproved ? 'VERIFIED_MATCH' : 'MANUAL_VERIFICATION_REQUIRED',
         adminRemarks: isApproved
-          ? 'Synthetic demo approval after manual official-source verification.'
-          : 'Awaiting manual official-source verification.',
+          ? 'DEMO / SAMPLE DATA: sample record only — never treated as authentic government verification.'
+          : 'DEMO / SAMPLE DATA: Official source access is currently unavailable. Please proceed with manual document verification.',
         checkedByAdminId: isApproved ? adminUser._id : null,
       });
       verificationLogCount++;

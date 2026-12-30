@@ -79,7 +79,7 @@ export async function verifyNgoDarpanRegistration(
   }
 
   const guidance =
-    'Manual official-source verification required: check the Darpan Unique ID on ngodarpan.gov.in and compare against the uploaded NGO Darpan Certificate before recording a verified manual decision.';
+    'Official source access is currently unavailable. Please proceed with manual document verification. NGO Darpan lookup is optional — verify uploaded registration documents manually before approval.';
   const comparisons: IOfficialFieldComparison[] = [
     {
       field: 'darpanId',

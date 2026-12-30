@@ -126,7 +126,7 @@ export async function verifyFcraRegistration(
   }
 
   const reason =
-    'Manual official-source verification required: verify FCRA registration status on fcraonline.nic.in against the uploaded FCRA certificate before recording a manual verification decision.';
+    'Official source access is currently unavailable. Please proceed with manual document verification. FCRA verification is optional and only applicable where relevant; domestic NGOs are never blocked without FCRA registration.';
   const comparisons: IOfficialFieldComparison[] = [
     {
       field: 'fcraRegistrationNumber',

@@ -14,6 +14,16 @@ import {
 } from '../utils/programmeConstants.ts';
 import {generateRecurringSessionSlots} from '../utils/programmeRecurrence.ts';
 import {formatEventSectorDisplay} from '../utils/volunteeringSectors.ts';
+import {
+  evaluateApplicantEligibility,
+  resolveEffectiveApplicantCategory,
+} from '../utils/applicantEligibility.ts';
+import {
+  computeEducationClassification,
+  getEducationClassificationDisplayLabel,
+} from '../utils/graduationClassification.ts';
+import {env} from '../config/env.ts';
+import {isUnderPromotionalFrequencyCap} from './sectorNotificationService.ts';
 import {escapeHtml} from '../utils/sanitize.ts';
 
 export function generateProgrammeCode(now = new Date()): string {
@@ -53,6 +63,15 @@ export function serializeProgrammeForClient(
     sector: prog.sector || '',
     sectorOtherDescription: prog.sectorOtherDescription || null,
     sectorDisplay: formatEventSectorDisplay(prog.sector, prog.sectorOtherDescription),
+    ...(() => {
+      const resolvedCat = resolveEffectiveApplicantCategory(prog);
+      return {
+        applicantCategory: resolvedCat.applicantCategory,
+        applicantCategoryLabel: resolvedCat.applicantCategoryLabel,
+        isLegacyApplicantCategory: resolvedCat.isLegacyDefaulted,
+      };
+    })(),
+    eligibilityRejectionCount: Number(prog.eligibilityRejectionCount || 0),
     objectives: prog.objectives || '',
     institutionType: prog.institutionType || 'not_applicable',
     institutionName: prog.institutionName || '',
@@ -372,11 +391,45 @@ export function computeProgrammeMatchScore(
  */
 export async function notifyStudentsMatchingProgramme(
   programme: ICommunityProgramme,
-  ngoName: string
-): Promise<{notifiedCount: number; skippedOptOut: number}> {
+  ngoName: string,
+  now: Date = new Date()
+): Promise<{
+  notifiedCount: number;
+  graduateNotifiedCount: number;
+  studentNotifiedCount: number;
+  skippedOptOut: number;
+  skippedIneligible: number;
+  skippedFrequencyCap: number;
+}> {
   if (programme.status !== 'active') {
-    return {notifiedCount: 0, skippedOptOut: 0};
+    return {
+      notifiedCount: 0,
+      graduateNotifiedCount: 0,
+      studentNotifiedCount: 0,
+      skippedOptOut: 0,
+      skippedIneligible: 0,
+      skippedFrequencyCap: 0,
+    };
   }
+
+  // Never notify for expired programmes
+  const effectiveEnd = programme.schedule?.extendedUntil
+    ? new Date(programme.schedule.extendedUntil)
+    : programme.schedule?.endDate
+      ? new Date(programme.schedule.endDate)
+      : null;
+  if (effectiveEnd && effectiveEnd.getTime() < now.getTime()) {
+    return {
+      notifiedCount: 0,
+      graduateNotifiedCount: 0,
+      studentNotifiedCount: 0,
+      skippedOptOut: 0,
+      skippedIneligible: 0,
+      skippedFrequencyCap: 0,
+    };
+  }
+
+  const resolvedCat = resolveEffectiveApplicantCategory(programme);
 
   const prefs = await StudentPreference.find({
     interestedSectors: programme.sector,
@@ -384,24 +437,47 @@ export async function notifyStudentsMatchingProgramme(
     .select('studentUserId interestedSectors teachingPreferences homeCity preferredLocations preferredDays skills notificationPreferences')
     .lean();
 
-  if (prefs.length === 0) return {notifiedCount: 0, skippedOptOut: 0};
+  if (prefs.length === 0) {
+    return {
+      notifiedCount: 0,
+      graduateNotifiedCount: 0,
+      studentNotifiedCount: 0,
+      skippedOptOut: 0,
+      skippedIneligible: 0,
+      skippedFrequencyCap: 0,
+    };
+  }
 
   const userIds = prefs.map((p) => p.studentUserId);
-  const approvedUsers = await User.find({
-    _id: {$in: userIds},
-    role: 'student',
-    status: 'approved',
-  })
-    .select('_id email')
-    .lean();
+  const [approvedUsers, profiles] = await Promise.all([
+    User.find({
+      _id: {$in: userIds},
+      role: 'student',
+      status: 'approved',
+    })
+      .select('_id email')
+      .lean(),
+    StudentProfile.find({userId: {$in: userIds}})
+      .select('userId graduationMonth graduationYear skills')
+      .lean()
+      .catch(() => []),
+  ]);
   const approvedSet = new Set(approvedUsers.map((u) => String(u._id)));
+  const profileMap = new Map(profiles.map((p) => [String(p.userId), p]));
 
   let notifiedCount = 0;
+  let graduateNotifiedCount = 0;
+  let studentNotifiedCount = 0;
   let skippedOptOut = 0;
+  let skippedIneligible = 0;
+  let skippedFrequencyCap = 0;
 
   for (const pref of prefs) {
     const uid = String(pref.studentUserId);
     if (!approvedSet.has(uid)) continue;
+    const declaredSectors = Array.isArray(pref.interestedSectors) ? pref.interestedSectors : [];
+    if (!declaredSectors.includes(programme.sector)) continue;
+
     if (
       pref.notificationPreferences?.opportunityNotificationsEnabled === false ||
       pref.notificationPreferences?.pausePromotional === true
@@ -410,11 +486,42 @@ export async function notifyStudentsMatchingProgramme(
       continue;
     }
 
-    const match = computeProgrammeMatchScore(programme, pref);
-    const title = `New ${programme.sector} Programme: ${programme.name}`;
-    const message = `${ngoName} has launched an ongoing ${programme.sector} programme in ${programme.location.district}, ${programme.location.state} (${formatProgrammeScheduleSummary(
-      programme.schedule
-    )}).${match.breakdown.reasons.length ? ` Match highlights: ${match.breakdown.reasons.slice(0, 2).join('; ')}.` : ''}`;
+    const profile = profileMap.get(uid) || null;
+    const classification = computeEducationClassification(
+      profile?.graduationMonth ?? null,
+      profile?.graduationYear ?? null,
+      now,
+      env.platformTimezone
+    );
+    const eligCheck = evaluateApplicantEligibility(
+      resolvedCat.applicantCategory,
+      classification
+    );
+    if (!eligCheck.eligible) {
+      skippedIneligible += 1;
+      continue;
+    }
+
+    const underCap = await isUnderPromotionalFrequencyCap(uid, now);
+    if (!underCap) {
+      skippedFrequencyCap += 1;
+      continue;
+    }
+
+    const match = computeProgrammeMatchScore(programme, pref, profile?.skills || []);
+    const isGraduateEducation =
+      programme.sector === 'Education' && classification === 'graduate';
+
+    const title = isGraduateEducation
+      ? `Education Programme for Graduates: ${programme.name}`
+      : `New ${programme.sector} Programme: ${programme.name}`;
+    const message = isGraduateEducation
+      ? `Graduates welcome! ${ngoName} launched an ongoing Education programme in ${programme.location.district}, ${programme.location.state} (${formatProgrammeScheduleSummary(
+          programme.schedule
+        )}) for teaching, mentoring, literacy, and community learning.${match.breakdown.reasons.length ? ` Match highlights: ${match.breakdown.reasons.slice(0, 2).join('; ')}.` : ''}`
+      : `${ngoName} has launched an ongoing ${programme.sector} programme in ${programme.location.district}, ${programme.location.state} (${formatProgrammeScheduleSummary(
+          programme.schedule
+        )}). Open to: ${resolvedCat.applicantCategoryLabel}.${match.breakdown.reasons.length ? ` Match highlights: ${match.breakdown.reasons.slice(0, 2).join('; ')}.` : ''}`;
 
     const result = await enqueueNotification({
       recipientUserId: pref.studentUserId,
@@ -431,17 +538,38 @@ export async function notifyStudentsMatchingProgramme(
         html: `<p>${escapeHtml(message)}</p><p>Log in to Volunteerly to review details and apply.</p>`,
         text: `${message}\n\nLog in to Volunteerly to review details and apply.`,
       },
-      metadata: {programmeId: String(programme._id), sector: programme.sector, matchScore: match.score},
+      metadata: {
+        kind: isGraduateEducation
+          ? 'graduate_education_programme_campaign'
+          : 'programme_sector_match',
+        programmeId: String(programme._id),
+        sector: programme.sector,
+        applicantCategory: resolvedCat.applicantCategory,
+        recipientClassification: classification,
+        matchScore: match.score,
+      },
+      now,
     });
-    if (!result.skippedDuplicate && result.notification) notifiedCount += 1;
+    if (!result.skippedDuplicate && result.notification) {
+      notifiedCount += 1;
+      if (classification === 'graduate') graduateNotifiedCount += 1;
+      else if (classification === 'student') studentNotifiedCount += 1;
+    }
   }
 
   await CommunityProgramme.updateOne(
     {_id: programme._id},
-    {$set: {opportunityNotificationsSentAt: new Date()}}
+    {$set: {opportunityNotificationsSentAt: now}}
   ).catch(() => undefined);
 
-  return {notifiedCount, skippedOptOut};
+  return {
+    notifiedCount,
+    graduateNotifiedCount,
+    studentNotifiedCount,
+    skippedOptOut,
+    skippedIneligible,
+    skippedFrequencyCap,
+  };
 }
 
 /**
@@ -508,6 +636,12 @@ export async function getStudentApplicantSummaryForNgo(studentUserId: mongoose.T
   ]);
 
   // STRICT PRIVACY: zero private identity documents, zero Aadhaar/phone/email leaked
+  const computedClassification = computeEducationClassification(
+    profile?.graduationMonth ?? null,
+    profile?.graduationYear ?? null,
+    new Date(),
+    env.platformTimezone
+  );
   return {
     userId: String(studentUserId),
     platformId: user?.uniquePlatformId || null,
@@ -516,7 +650,8 @@ export async function getStudentApplicantSummaryForNgo(studentUserId: mongoose.T
     department: profile?.department || '',
     yearOfStudy: profile?.yearOfStudy || '',
     skills: profile?.skills || [],
-    educationClassification: profile?.educationClassification || 'pending_graduation_info',
+    educationClassification: computedClassification,
+    educationClassificationLabel: getEducationClassificationDisplayLabel(computedClassification),
     interestedSectors: pref?.interestedSectors || [],
     teachingPreferences: pref?.teachingPreferences
       ? {

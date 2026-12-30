@@ -36,8 +36,10 @@ import {
   TEACHING_LANGUAGES,
   TEACHING_SUBJECTS,
   VOLUNTEERING_SECTORS,
+  getEducationClassificationMeta,
   getTeachingExperienceLabel,
 } from '../utils/volunteeringSectors';
+import {getApplicantCategoryMeta} from '../utils/applicantEligibility';
 
 type DetailTab = 'overview' | 'applicants' | 'sessions' | 'qr' | 'reports';
 
@@ -105,6 +107,13 @@ export function NgoProgrammesPanel({token}: {token: string | null}) {
   const [cDescription, setCDescription] = useState('');
   const [cSector, setCSector] = useState<string>('Education');
   const [cSectorOther, setCSectorOther] = useState('');
+  const [cApplicantCategory, setCApplicantCategory] = useState<'students_only' | 'non_students_only' | 'both'>('both');
+  const [appClassFilter, setAppClassFilter] = useState('');
+  const [appClassCounts, setAppClassCounts] = useState<{
+    student: number;
+    graduate: number;
+    pending_graduation_info: number;
+  } | null>(null);
   const [cObjectives, setCObjectives] = useState('');
   const [cInstitutionType, setCInstitutionType] = useState('government_school');
   const [cInstitutionName, setCInstitutionName] = useState('');
@@ -199,12 +208,13 @@ export function NgoProgrammesPanel({token}: {token: string | null}) {
   }, [token]);
 
   const loadDetail = useCallback(
-    async (programmeId: string) => {
+    async (programmeId: string, classification?: string) => {
       setDetailLoading(true);
       try {
-        const res = await fetchNgoProgrammeDetailApi(token, programmeId);
+        const res = await fetchNgoProgrammeDetailApi(token, programmeId, classification);
         setSelectedProg(res.programme);
         setApplications(res.applications || []);
+        setAppClassCounts(res.classificationCounts || null);
         setSessions(res.sessions || []);
         setReports(res.reports || []);
         setQrCheckIns(res.qrCheckIns || []);
@@ -226,9 +236,9 @@ export function NgoProgrammesPanel({token}: {token: string | null}) {
 
   useEffect(() => {
     if (selectedId) {
-      void loadDetail(selectedId);
+      void loadDetail(selectedId, appClassFilter);
     }
-  }, [selectedId, loadDetail]);
+  }, [selectedId, appClassFilter, loadDetail]);
 
   function toggleArrayValue(list: string[], setList: (next: string[]) => void, value: string) {
     setList(list.includes(value) ? list.filter((x) => x !== value) : [...list, value]);
@@ -248,6 +258,7 @@ export function NgoProgrammesPanel({token}: {token: string | null}) {
         description: cDescription.trim(),
         sector: cSector,
         sectorOtherDescription: cSector === 'Other' ? cSectorOther.trim() : undefined,
+        applicantCategory: cApplicantCategory,
         objectives: cObjectives.trim() || undefined,
         institutionType: cInstitutionType,
         institutionName: cInstitutionName.trim() || undefined,
@@ -584,6 +595,29 @@ export function NgoProgrammesPanel({token}: {token: string | null}) {
                 />
               </div>
             )}
+            <div className="md:col-span-2">
+              <label htmlFor="cp-applicant-category" className="block text-xs font-medium text-ink-primary mb-1">
+                Who can apply for this programme? *
+              </label>
+              <select
+                id="cp-applicant-category"
+                required
+                value={cApplicantCategory}
+                onChange={(e) =>
+                  setCApplicantCategory(
+                    e.target.value as 'students_only' | 'non_students_only' | 'both'
+                  )
+                }
+                className="w-full px-3 py-2 text-sm rounded-lg border border-border-subtle bg-surface-muted"
+              >
+                <option value="both">Both students and non-students — Open to current students and graduates</option>
+                <option value="students_only">Students only — Currently studying student volunteers only</option>
+                <option value="non_students_only">Non-students / Graduates only — Eligible graduate or non-student volunteers only</option>
+              </select>
+              <p className="text-[11px] text-ink-secondary mt-1">
+                Enforced strictly on the server using each volunteer&apos;s verified graduation classification.
+              </p>
+            </div>
             <div className="md:col-span-2">
               <label className="block text-xs font-medium text-ink-primary mb-1">Description *</label>
               <textarea
@@ -1099,11 +1133,42 @@ export function NgoProgrammesPanel({token}: {token: string | null}) {
 
               {detailTab === 'applicants' && (
                 <div className="space-y-3">
-                  <p className="text-xs text-ink-secondary">
-                    Ranked by advisory match score. Teaching details are <strong>self-declared</strong> (not verified credentials). Private ID docs, phone, and email are withheld.
-                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs text-ink-secondary">
+                      Ranked by advisory match score. Teaching details are <strong>self-declared</strong> (not verified credentials). Private ID docs, phone, and email are withheld.
+                    </div>
+                    <select
+                      aria-label="Filter programme applicants by classification"
+                      value={appClassFilter}
+                      onChange={(e) => setAppClassFilter(e.target.value)}
+                      className="px-3 py-1.5 text-xs bg-surface border border-border-subtle rounded-lg"
+                    >
+                      <option value="">All Applicants</option>
+                      <option value="student">
+                        Students{appClassCounts ? ` (${appClassCounts.student})` : ''}
+                      </option>
+                      <option value="graduate">
+                        Graduates / Non-students{appClassCounts ? ` (${appClassCounts.graduate})` : ''}
+                      </option>
+                      <option value="pending_graduation_info">
+                        Graduation Info Pending{appClassCounts ? ` (${appClassCounts.pending_graduation_info})` : ''}
+                      </option>
+                    </select>
+                  </div>
+                  {selectedProg && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${getApplicantCategoryMeta(selectedProg.applicantCategory).badgeClass}`}>
+                        Eligible: {selectedProg.applicantCategoryLabel || getApplicantCategoryMeta(selectedProg.applicantCategory).label}
+                      </span>
+                      {selectedProg.isLegacyApplicantCategory && (
+                        <span className="text-[11px] text-amber-800">
+                          Legacy default (&quot;Both&quot;) — please review eligibility category.
+                        </span>
+                      )}
+                    </div>
+                  )}
                   {applications.length === 0 ? (
-                    <p className="text-sm text-ink-secondary">No volunteer applications yet.</p>
+                    <p className="text-sm text-ink-secondary">No volunteer applications match this filter.</p>
                   ) : (
                     applications.map((app) => (
                       <div
@@ -1115,6 +1180,21 @@ export function NgoProgrammesPanel({token}: {token: string | null}) {
                             <span className="font-semibold text-sm text-ink-primary">
                               {app.volunteer?.fullName || 'Volunteer'}
                             </span>
+                            {app.volunteer?.educationClassification && (() => {
+                              const meta = getEducationClassificationMeta(
+                                app.volunteer.educationClassification as
+                                  | 'student'
+                                  | 'graduate'
+                                  | 'pending_graduation_info'
+                              );
+                              return (
+                                <span
+                                  className={`px-2 py-0.5 text-[10px] font-semibold rounded border ${meta.className}`}
+                                >
+                                  {meta.label}
+                                </span>
+                              );
+                            })()}
                             {app.studentPlatformId && (
                               <span className="text-[11px] font-mono text-ink-secondary">
                                 {app.studentPlatformId}

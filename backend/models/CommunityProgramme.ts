@@ -19,6 +19,10 @@ import {
   type TeachingSubject,
   type VolunteeringSector,
 } from '../utils/volunteeringSectors.ts';
+import {
+  APPLICANT_CATEGORIES,
+  type ApplicantCategory,
+} from '../utils/applicantEligibility.ts';
 
 export interface IProgrammePermissionDocument {
   _id: mongoose.Types.ObjectId;
@@ -55,6 +59,17 @@ export interface ICommunityProgramme extends Document {
   description: string;
   sector: VolunteeringSector;
   sectorOtherDescription?: string | null;
+  applicantCategory?: ApplicantCategory;
+  applicantCategoryDefaulted?: boolean;
+  applicantCategoryChangeHistory?: Array<{
+    previousCategory: string | null;
+    newCategory: ApplicantCategory;
+    changedByUserId?: mongoose.Types.ObjectId | null;
+    changedByRole: 'ngo' | 'admin';
+    note?: string;
+    changedAt: Date;
+  }>;
+  eligibilityRejectionCount?: number;
   objectives: string;
   // Informational only — schools/institutions are NOT platform users
   institutionType: InstitutionType;
@@ -214,6 +229,38 @@ const communityProgrammeSchema = new Schema<ICommunityProgramme>(
       trim: true,
       maxlength: 160,
     },
+    applicantCategory: {
+      type: String,
+      enum: APPLICANT_CATEGORIES,
+      default: 'both',
+      index: true,
+    },
+    applicantCategoryDefaulted: {
+      type: Boolean,
+      default: true,
+      index: true,
+    },
+    applicantCategoryChangeHistory: {
+      type: [
+        new Schema(
+          {
+            previousCategory: {type: String, default: null},
+            newCategory: {type: String, enum: APPLICANT_CATEGORIES, required: true},
+            changedByUserId: {type: Schema.Types.ObjectId, ref: 'User', default: null},
+            changedByRole: {type: String, enum: ['ngo', 'admin'], required: true},
+            note: {type: String, default: '', trim: true, maxlength: 400},
+            changedAt: {type: Date, default: Date.now},
+          },
+          {_id: false}
+        ),
+      ],
+      default: [],
+    },
+    eligibilityRejectionCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
     objectives: {type: String, default: '', trim: true, maxlength: 1500},
     institutionType: {
       type: String,
@@ -321,6 +368,7 @@ const communityProgrammeSchema = new Schema<ICommunityProgramme>(
 );
 
 communityProgrammeSchema.index({status: 1, sector: 1, 'location.state': 1, 'location.district': 1});
+communityProgrammeSchema.index({status: 1, applicantCategory: 1, sector: 1});
 communityProgrammeSchema.index({ngoUserId: 1, status: 1, updatedAt: -1});
 
 export const CommunityProgramme: Model<ICommunityProgramme> =
