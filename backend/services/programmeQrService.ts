@@ -311,6 +311,39 @@ export async function scanProgrammeSessionQr(params: {
       errorCode: 'VOLUNTEER_NOT_ASSIGNED',
     };
   }
+  const appStatus = (application as {assignmentStatus?: string; assignedDays?: string[]}).assignmentStatus || 'none';
+  const appAssignedDays = (application as {assignedDays?: string[]}).assignedDays || [];
+  if (appStatus === 'pending_confirmation') {
+    return {
+      ok: false as const,
+      status: 403,
+      error: 'Please accept your volunteer assignment before checking in to this session.',
+      errorCode: 'ASSIGNMENT_CONFIRMATION_REQUIRED',
+    };
+  }
+  if (appStatus === 'declined') {
+    return {
+      ok: false as const,
+      status: 403,
+      error: 'You declined this volunteer assignment and cannot check in to this session.',
+      errorCode: 'ASSIGNMENT_DECLINED',
+    };
+  }
+  const sessionAssignedList = (session.assignedVolunteerIds || []).map((id) => String(id));
+  const isAssignedToThisSession = sessionAssignedList.includes(String(params.studentUserId));
+  const isAssignedToThisDay =
+    appAssignedDays.length === 0 || appAssignedDays.includes(session.dayOfWeek);
+  if (
+    (appStatus === 'accepted' && !isAssignedToThisDay) ||
+    (sessionAssignedList.length > 0 && !isAssignedToThisSession && appAssignedDays.length > 0)
+  ) {
+    return {
+      ok: false as const,
+      status: 403,
+      error: `You are not assigned to the ${session.dayOfWeek} session for this programme.`,
+      errorCode: 'NOT_ASSIGNED_TO_SESSION_DAY',
+    };
+  }
 
   // Validate session calendar date in programme timezone matches QR sessionDateKey
   const todayKey = formatLocalDateKey(now, session.timezone);

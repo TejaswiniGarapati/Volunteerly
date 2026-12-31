@@ -30,7 +30,6 @@ import {
 } from '../services/api';
 import {
   INSTITUTION_TYPE_OPTIONS,
-  PROGRAMME_DAYS,
   TEACHING_CLASS_GROUPS,
   TEACHING_EXPERIENCE_LEVELS,
   TEACHING_LANGUAGES,
@@ -40,6 +39,16 @@ import {
   getTeachingExperienceLabel,
 } from '../utils/volunteeringSectors';
 import {getApplicantCategoryMeta} from '../utils/applicantEligibility';
+import {
+  DAY_FULL_LABELS,
+  DAY_SHORT_LABELS,
+  WEEKLY_DAY_ORDER,
+  formatAvailabilityShort,
+  getAssignmentStatusBadge,
+  getScheduleMatchBadge,
+  type ProgrammeDayOfWeek,
+  type ProgrammeWeeklyScheduleSlotDto,
+} from '../utils/volunteerAvailability';
 
 type DetailTab = 'overview' | 'applicants' | 'sessions' | 'qr' | 'reports';
 
@@ -134,9 +143,13 @@ export function NgoProgrammesPanel({token}: {token: string | null}) {
     d.setMonth(d.getMonth() + 3);
     return d.toISOString().slice(0, 10);
   });
-  const [cDays, setCDays] = useState<string[]>(['saturday']);
-  const [cStartTime, setCStartTime] = useState('09:30');
-  const [cEndTime, setCEndTime] = useState('12:30');
+  const [cWeeklySchedule, setCWeeklySchedule] = useState<ProgrammeWeeklyScheduleSlotDto[]>([
+    {dayOfWeek: 'saturday', startTime: '09:30', endTime: '12:30', volunteersRequired: 5},
+  ]);
+  const [cMustAttendAll, setCMustAttendAll] = useState(false);
+  const [cAllowDaySelection, setCAllowDaySelection] = useState(true);
+  const [cMinWeeklyDays, setCMinWeeklyDays] = useState(1);
+  const [cAcceptFlexible, setCAcceptFlexible] = useState(true);
   const [cSubjects, setCSubjects] = useState<string[]>(['English', 'Mathematics']);
   const [cClassGroups, setCClassGroups] = useState<string[]>(['Primary classes (1–5)']);
   const [cLanguages, setCLanguages] = useState<string[]>(['English']);
@@ -185,6 +198,12 @@ export function NgoProgrammesPanel({token}: {token: string | null}) {
   const [sNewDate, setSNewDate] = useState('');
   const [sNewStart, setSNewStart] = useState('');
   const [sNewEnd, setSNewEnd] = useState('');
+
+  // Per-applicant day assignment state
+  const [assignAppId, setAssignAppId] = useState<string | null>(null);
+  const [assignDays, setAssignDays] = useState<ProgrammeDayOfWeek[]>([]);
+  const [assignNote, setAssignNote] = useState('');
+  const [assignBusy, setAssignBusy] = useState(false);
 
   // Incident modal
   const [showIncidentModal, setShowIncidentModal] = useState(false);
@@ -244,15 +263,59 @@ export function NgoProgrammesPanel({token}: {token: string | null}) {
     setList(list.includes(value) ? list.filter((x) => x !== value) : [...list, value]);
   }
 
+  function toggleWeeklyDay(day: ProgrammeDayOfWeek) {
+    setCWeeklySchedule((prev) => {
+      const exists = prev.some((slot) => slot.dayOfWeek === day);
+      if (exists) {
+        return prev.filter((slot) => slot.dayOfWeek !== day);
+      }
+      const next = [
+        ...prev,
+        {
+          dayOfWeek: day,
+          startTime: prev[0]?.startTime || '09:30',
+          endTime: prev[0]?.endTime || '12:30',
+          volunteersRequired: Math.max(1, Number(cVolunteersReq) || 1),
+        },
+      ];
+      return next.sort(
+        (a, b) => WEEKLY_DAY_ORDER.indexOf(a.dayOfWeek) - WEEKLY_DAY_ORDER.indexOf(b.dayOfWeek)
+      );
+    });
+  }
+
+  function updateWeeklySlot(
+    day: ProgrammeDayOfWeek,
+    patch: Partial<ProgrammeWeeklyScheduleSlotDto>
+  ) {
+    setCWeeklySchedule((prev) =>
+      prev.map((slot) => (slot.dayOfWeek === day ? {...slot, ...patch} : slot))
+    );
+  }
+
   async function handleCreateProgramme(e: FormEvent) {
     e.preventDefault();
-    if (cDays.length === 0) {
-      setBanner({type: 'error', text: 'Select at least one recurring day.'});
+    if (cWeeklySchedule.length === 0) {
+      setBanner({type: 'error', text: 'Select at least one recurring day in the Weekly Schedule Builder.'});
       return;
+    }
+    for (const slot of cWeeklySchedule) {
+      if (!slot.startTime || !slot.endTime || slot.endTime <= slot.startTime) {
+        setBanner({
+          type: 'error',
+          text: `End time must be after start time for ${DAY_FULL_LABELS[slot.dayOfWeek]}.`,
+        });
+        return;
+      }
     }
     setCreating(true);
     setBanner(null);
     try {
+      const primarySlot = cWeeklySchedule[0];
+      const maxVol = Math.max(
+        Number(cVolunteersReq) || 1,
+        ...cWeeklySchedule.map((s) => Number(s.volunteersRequired) || 1)
+      );
       const res = await createNgoProgrammeApi(token, {
         name: cName.trim(),
         description: cDescription.trim(),
@@ -283,7 +346,7 @@ export function NgoProgrammesPanel({token}: {token: string | null}) {
               }
             : undefined,
         requirements: {
-          volunteersRequired: Number(cVolunteersReq) || 1,
+          volunteersRequired: maxVol,
           skillsRequired: cSkills
             .split(',')
             .map((s) => s.trim())
@@ -293,10 +356,25 @@ export function NgoProgrammesPanel({token}: {token: string | null}) {
         schedule: {
           startDate: cStartDate,
           endDate: cEndDate,
-          recurringDays: cDays,
-          startTime: cStartTime,
-          endTime: cEndTime,
+          recurringDays: cWeeklySchedule.map((s) => s.dayOfWeek),
+          startTime: primarySlot.startTime,
+          endTime: primarySlot.endTime,
           timezone: 'Asia/Kolkata',
+          weeklySchedule: cWeeklySchedule.map((s) => ({
+            dayOfWeek: s.dayOfWeek,
+            startTime: s.startTime,
+            endTime: s.endTime,
+            volunteersRequired: Math.max(1, Number(s.volunteersRequired) || 1),
+          })),
+        },
+        commitmentPolicy: {
+          mustAttendAllDays: cMustAttendAll,
+          allowDaySelection: cMustAttendAll ? false : cAllowDaySelection,
+          minWeeklyDays: cMustAttendAll
+            ? cWeeklySchedule.length
+            : Math.min(cWeeklySchedule.length, Math.max(1, Number(cMinWeeklyDays) || 1)),
+          requiredDaysPerWeek: cMustAttendAll ? cWeeklySchedule.length : 1,
+          acceptFlexibleVolunteers: cMustAttendAll ? false : cAcceptFlexible,
         },
         safeguarding: {
           permissionObtained: dPerm,
@@ -370,25 +448,44 @@ export function NgoProgrammesPanel({token}: {token: string | null}) {
   async function handleApplicationDecision(
     appId: string,
     decision: 'approved' | 'rejected',
-    responsibilities = ''
+    responsibilities = '',
+    assignedDays?: ProgrammeDayOfWeek[],
+    assignmentNoteText = ''
   ) {
     if (!selectedProg) return;
+    if (decision === 'approved' && (!assignedDays || assignedDays.length === 0)) {
+      setBanner({type: 'error', text: 'Select at least one programme day to assign.'});
+      return;
+    }
+    setAssignBusy(true);
     setBanner(null);
     try {
       await decideNgoProgrammeApplicationApi(token, selectedProg._id, appId, {
         decision,
         assignedResponsibilities: responsibilities.trim() || undefined,
+        assignedDays: decision === 'approved' ? assignedDays : undefined,
+        expectedAttendanceFrequency:
+          decision === 'approved' && assignedDays ? `${assignedDays.length} day(s) per week` : undefined,
+        assignmentNote: decision === 'approved' ? assignmentNoteText.trim() || undefined : undefined,
       });
       setBanner({
         type: 'success',
-        text: `Volunteer application ${decision}.`,
+        text:
+          decision === 'approved'
+            ? `Schedule assigned (${assignedDays?.map((d) => DAY_SHORT_LABELS[d]).join(', ')}). Awaiting volunteer confirmation before activating sessions.`
+            : 'Volunteer application rejected.',
       });
-      await loadDetail(selectedProg._id);
+      setAssignAppId(null);
+      setAssignDays([]);
+      setAssignNote('');
+      await loadDetail(selectedProg._id, appClassFilter);
     } catch (err) {
       setBanner({
         type: 'error',
         text: err instanceof Error ? err.message : 'Unable to update application.',
       });
+    } finally {
+      setAssignBusy(false);
     }
   }
 
@@ -402,8 +499,8 @@ export function NgoProgrammesPanel({token}: {token: string | null}) {
         action,
         activityReport: action === 'complete' ? sNote.trim() : undefined,
         progressObservations: action === 'complete' ? sProgressObs.trim() : undefined,
-        cancellationReason: action === 'cancel' ? sNote.trim() : undefined,
-        newSessionDateKey: action === 'reschedule' ? sNewDate : undefined,
+        reason: action === 'cancel' || action === 'reschedule' ? sNote.trim() : undefined,
+        newDateKey: action === 'reschedule' ? sNewDate : undefined,
         newStartTime: action === 'reschedule' ? sNewStart : undefined,
         newEndTime: action === 'reschedule' ? sNewEnd : undefined,
         replacementNote: action === 'report_absence' ? sNote.trim() : undefined,
@@ -412,7 +509,7 @@ export function NgoProgrammesPanel({token}: {token: string | null}) {
       setSessionModal(null);
       setSNote('');
       setSProgressObs('');
-      await loadDetail(selectedProg._id);
+      await loadDetail(selectedProg._id, appClassFilter);
     } catch (err) {
       setBanner({
         type: 'error',
@@ -841,9 +938,16 @@ export function NgoProgrammesPanel({token}: {token: string | null}) {
             </div>
           )}
 
-          <div className="rounded-lg border border-border-subtle bg-surface-muted p-4 space-y-3">
-            <div className="text-xs font-semibold text-ink-primary">Recurring Schedule (Asia/Kolkata)</div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="rounded-lg border border-border-subtle bg-surface-muted p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-ink-primary">
+                Weekly Schedule Builder (Asia/Kolkata)
+              </div>
+              <span className="text-[11px] text-ink-secondary">
+                Configure independent hours &amp; volunteer counts for each active day
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-[11px] text-ink-secondary mb-1">Start Date</label>
                 <input
@@ -864,42 +968,127 @@ export function NgoProgrammesPanel({token}: {token: string | null}) {
                   className="w-full px-2.5 py-1.5 text-xs rounded border border-border-subtle bg-surface"
                 />
               </div>
-              <div>
-                <label className="block text-[11px] text-ink-secondary mb-1">Start Time</label>
-                <input
-                  type="time"
-                  required
-                  value={cStartTime}
-                  onChange={(e) => setCStartTime(e.target.value)}
-                  className="w-full px-2.5 py-1.5 text-xs rounded border border-border-subtle bg-surface"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-ink-secondary mb-1">End Time</label>
-                <input
-                  type="time"
-                  required
-                  value={cEndTime}
-                  onChange={(e) => setCEndTime(e.target.value)}
-                  className="w-full px-2.5 py-1.5 text-xs rounded border border-border-subtle bg-surface"
-                />
+            </div>
+            <div className="space-y-2">
+              <div className="text-[11px] font-medium text-ink-secondary">Active Programme Days</div>
+              <div className="flex flex-wrap gap-1.5">
+                {WEEKLY_DAY_ORDER.map((day) => {
+                  const active = cWeeklySchedule.some((s) => s.dayOfWeek === day);
+                  return (
+                    <button
+                      key={day}
+                      type="button"
+                      onClick={() => toggleWeeklyDay(day)}
+                      className={`px-2.5 py-1 text-xs rounded border cursor-pointer ${
+                        active
+                          ? 'bg-ink-primary text-surface border-ink-primary'
+                          : 'bg-surface text-ink-secondary border-border-subtle'
+                      }`}
+                    >
+                      {DAY_SHORT_LABELS[day]}
+                    </button>
+                  );
+                })}
               </div>
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              {PROGRAMME_DAYS.map((day) => (
-                <button
-                  key={day.value}
-                  type="button"
-                  onClick={() => toggleArrayValue(cDays, setCDays, day.value)}
-                  className={`px-2.5 py-1 text-xs rounded border cursor-pointer ${
-                    cDays.includes(day.value)
-                      ? 'bg-ink-primary text-surface border-ink-primary'
-                      : 'bg-surface text-ink-secondary border-border-subtle'
-                  }`}
-                >
-                  {day.label}
-                </button>
-              ))}
+            {cWeeklySchedule.length > 0 && (
+              <div className="space-y-2">
+                {cWeeklySchedule.map((slot) => (
+                  <div
+                    key={slot.dayOfWeek}
+                    className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-center rounded-lg border border-border-subtle bg-surface p-2.5"
+                  >
+                    <div className="text-xs font-semibold text-ink-primary">
+                      {DAY_FULL_LABELS[slot.dayOfWeek]}
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-ink-secondary mb-0.5">Start Time</label>
+                      <input
+                        type="time"
+                        required
+                        value={slot.startTime}
+                        onChange={(e) => updateWeeklySlot(slot.dayOfWeek, {startTime: e.target.value})}
+                        className="w-full px-2 py-1 text-xs rounded border border-border-subtle bg-surface-muted"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-ink-secondary mb-0.5">End Time</label>
+                      <input
+                        type="time"
+                        required
+                        value={slot.endTime}
+                        onChange={(e) => updateWeeklySlot(slot.dayOfWeek, {endTime: e.target.value})}
+                        className="w-full px-2 py-1 text-xs rounded border border-border-subtle bg-surface-muted"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-ink-secondary mb-0.5">Volunteers Needed</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={200}
+                        required
+                        value={slot.volunteersRequired}
+                        onChange={(e) =>
+                          updateWeeklySlot(slot.dayOfWeek, {
+                            volunteersRequired: Math.max(1, Number(e.target.value) || 1),
+                          })
+                        }
+                        className="w-full px-2 py-1 text-xs rounded border border-border-subtle bg-surface-muted"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="rounded-lg border border-border-subtle bg-surface p-3 space-y-2.5">
+              <div className="text-[11px] font-semibold text-ink-primary">
+                Volunteer Commitment Policy
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={cMustAttendAll}
+                    onChange={(e) => setCMustAttendAll(e.target.checked)}
+                  />
+                  <span>Must attend all days</span>
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={!cMustAttendAll && cAllowDaySelection}
+                    disabled={cMustAttendAll}
+                    onChange={(e) => setCAllowDaySelection(e.target.checked)}
+                  />
+                  <span>Allow volunteers to pick days</span>
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={!cMustAttendAll && cAcceptFlexible}
+                    disabled={cMustAttendAll}
+                    onChange={(e) => setCAcceptFlexible(e.target.checked)}
+                  />
+                  <span>Accept flexible volunteers</span>
+                </label>
+              </div>
+              {!cMustAttendAll && (
+                <div className="flex items-center gap-2 text-xs">
+                  <label htmlFor="cp-min-days" className="text-ink-secondary">
+                    Minimum days per week:
+                  </label>
+                  <input
+                    id="cp-min-days"
+                    type="number"
+                    min={1}
+                    max={Math.max(1, cWeeklySchedule.length)}
+                    value={Math.min(cMinWeeklyDays, Math.max(1, cWeeklySchedule.length))}
+                    onChange={(e) => setCMinWeeklyDays(Math.max(1, Number(e.target.value) || 1))}
+                    className="w-20 px-2 py-1 text-xs rounded border border-border-subtle bg-surface-muted"
+                  />
+                </div>
+              )}
             </div>
           </div>
 
@@ -1170,76 +1359,220 @@ export function NgoProgrammesPanel({token}: {token: string | null}) {
                   {applications.length === 0 ? (
                     <p className="text-sm text-ink-secondary">No volunteer applications match this filter.</p>
                   ) : (
-                    applications.map((app) => (
-                      <div
-                        key={app._id}
-                        className="rounded-lg border border-border-subtle p-4 flex flex-wrap items-start justify-between gap-4"
-                      >
-                        <div className="space-y-1.5 max-w-2xl">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-semibold text-sm text-ink-primary">
-                              {app.volunteer?.fullName || 'Volunteer'}
-                            </span>
-                            {app.volunteer?.educationClassification && (() => {
-                              const meta = getEducationClassificationMeta(
-                                app.volunteer.educationClassification as
-                                  | 'student'
-                                  | 'graduate'
-                                  | 'pending_graduation_info'
-                              );
-                              return (
-                                <span
-                                  className={`px-2 py-0.5 text-[10px] font-semibold rounded border ${meta.className}`}
-                                >
-                                  {meta.label}
+                    applications.map((app) => {
+                      const progDays = (
+                        selectedProg?.weeklySchedule && selectedProg.weeklySchedule.length > 0
+                          ? selectedProg.weeklySchedule.map((s) => s.dayOfWeek)
+                          : (selectedProg?.schedule?.recurringDays || [])
+                      ) as ProgrammeDayOfWeek[];
+                      const matchBadge = app.scheduleMatchStatus
+                        ? getScheduleMatchBadge(app.scheduleMatchStatus)
+                        : null;
+                      const assignBadge =
+                        app.assignmentStatus && app.assignmentStatus !== 'none'
+                          ? getAssignmentStatusBadge(app.assignmentStatus)
+                          : null;
+                      const isAssigning = assignAppId === app._id;
+                      return (
+                        <div
+                          key={app._id}
+                          className="rounded-lg border border-border-subtle p-4 space-y-3"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-4">
+                            <div className="space-y-1.5 max-w-2xl">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-semibold text-sm text-ink-primary">
+                                  {app.volunteer?.fullName || 'Volunteer'}
                                 </span>
-                              );
-                            })()}
-                            {app.studentPlatformId && (
-                              <span className="text-[11px] font-mono text-ink-secondary">
-                                {app.studentPlatformId}
-                              </span>
+                                {app.volunteer?.educationClassification && (() => {
+                                  const meta = getEducationClassificationMeta(
+                                    app.volunteer.educationClassification as
+                                      | 'student'
+                                      | 'graduate'
+                                      | 'pending_graduation_info'
+                                  );
+                                  return (
+                                    <span
+                                      className={`px-2 py-0.5 text-[10px] font-semibold rounded border ${meta.className}`}
+                                    >
+                                      {meta.label}
+                                    </span>
+                                  );
+                                })()}
+                                {app.studentPlatformId && (
+                                  <span className="text-[11px] font-mono text-ink-secondary">
+                                    {app.studentPlatformId}
+                                  </span>
+                                )}
+                                <span className="px-2 py-0.5 text-[11px] rounded border border-[#DDD6FE] bg-[#F5F3FF] text-[#5B21B6] font-medium">
+                                  {app.matchScore}% match
+                                </span>
+                                {matchBadge && (
+                                  <span className={`px-2 py-0.5 text-[10px] font-semibold rounded border ${matchBadge.className}`}>
+                                    {matchBadge.label}
+                                  </span>
+                                )}
+                                <span className={`px-2 py-0.5 text-[11px] font-medium rounded border ${statusTone(app.status)}`}>
+                                  {formatLabel(app.status)}
+                                </span>
+                                {assignBadge && (
+                                  <span className={`px-2 py-0.5 text-[10px] font-semibold rounded border ${assignBadge.className}`}>
+                                    {assignBadge.label}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-secondary">
+                                {app.volunteer?.interestedSectors && app.volunteer.interestedSectors.length > 0 && (
+                                  <span>
+                                    <strong className="text-ink-primary">Sectors:</strong>{' '}
+                                    {app.volunteer.interestedSectors.join(', ')}
+                                  </span>
+                                )}
+                                <span>
+                                  <strong className="text-ink-primary">Weekly availability:</strong>{' '}
+                                  {app.volunteer?.weeklyAvailability?.summary ||
+                                    formatAvailabilityShort(app.volunteer?.weeklyAvailability)}
+                                </span>
+                              </div>
+                              {(app.requestedDays?.length || app.assignedDays?.length) ? (
+                                <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-secondary">
+                                  {app.requestedDays && app.requestedDays.length > 0 && (
+                                    <span>
+                                      <strong className="text-ink-primary">Requested days:</strong>{' '}
+                                      {app.requestedDays.map((d) => DAY_SHORT_LABELS[d] || d).join(', ')}
+                                    </span>
+                                  )}
+                                  {app.assignedDays && app.assignedDays.length > 0 && (
+                                    <span>
+                                      <strong className="text-ink-primary">Assigned days:</strong>{' '}
+                                      {app.assignedDays.map((d) => DAY_SHORT_LABELS[d] || d).join(', ')}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : null}
+                              {app.volunteer?.teachingPreferences && (
+                                <div className="text-xs text-ink-secondary bg-surface-muted border border-border-subtle rounded px-3 py-2">
+                                  <strong className="text-ink-primary">Self-declared teaching info:</strong>{' '}
+                                  Subjects: {app.volunteer.teachingPreferences.subjects?.join(', ') || '—'} · Classes:{' '}
+                                  {app.volunteer.teachingPreferences.classGroups?.join(', ') || '—'} · Experience:{' '}
+                                  {getTeachingExperienceLabel(app.volunteer.teachingPreferences.experienceLevel)} · Languages:{' '}
+                                  {app.volunteer.teachingPreferences.preferredLanguages?.join(', ') || '—'}
+                                </div>
+                              )}
+                              {app.motivationNote && (
+                                <div className="text-xs text-ink-secondary">Note: {app.motivationNote}</div>
+                              )}
+                            </div>
+                            {(app.status === 'pending' || app.status === 'approved') && !isAssigning && (
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const prefill =
+                                      app.assignedDays && app.assignedDays.length > 0
+                                        ? app.assignedDays
+                                        : app.requestedDays && app.requestedDays.length > 0
+                                          ? app.requestedDays
+                                          : progDays;
+                                    setAssignAppId(app._id);
+                                    setAssignDays(prefill);
+                                    setAssignNote(app.assignmentNote || '');
+                                  }}
+                                  className="px-3 py-1.5 text-xs font-medium rounded-lg bg-[#166534] text-white cursor-pointer"
+                                >
+                                  {app.status === 'approved' ? 'Reassign Days' : 'Approve & Assign Days'}
+                                </button>
+                                {app.status === 'pending' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleApplicationDecision(app._id, 'rejected')}
+                                    className="px-3 py-1.5 text-xs font-medium rounded-lg border border-border-subtle bg-surface-muted text-[#991B1B] cursor-pointer"
+                                  >
+                                    Reject
+                                  </button>
+                                )}
+                              </div>
                             )}
-                            <span className="px-2 py-0.5 text-[11px] rounded border border-[#DDD6FE] bg-[#F5F3FF] text-[#5B21B6] font-medium">
-                              {app.matchScore}% match
-                            </span>
-                            <span className={`px-2 py-0.5 text-[11px] font-medium rounded border ${statusTone(app.status)}`}>
-                              {formatLabel(app.status)}
-                            </span>
                           </div>
-                          {app.volunteer?.teachingPreferences && (
-                            <div className="text-xs text-ink-secondary bg-surface-muted border border-border-subtle rounded px-3 py-2">
-                              <strong className="text-ink-primary">Self-declared teaching info:</strong>{' '}
-                              Subjects: {app.volunteer.teachingPreferences.subjects?.join(', ') || '—'} · Classes:{' '}
-                              {app.volunteer.teachingPreferences.classGroups?.join(', ') || '—'} · Experience:{' '}
-                              {getTeachingExperienceLabel(app.volunteer.teachingPreferences.experienceLevel)} · Languages:{' '}
-                              {app.volunteer.teachingPreferences.preferredLanguages?.join(', ') || '—'}
+
+                          {isAssigning && (
+                            <div className="rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] p-3 space-y-2.5">
+                              <div className="text-xs font-semibold text-[#166534]">
+                                Assign Specific Day(s) — volunteer will receive a notification and must confirm before sessions activate.
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {progDays.map((day) => {
+                                  const checked = assignDays.includes(day);
+                                  const isReq = app.requestedDays?.includes(day);
+                                  return (
+                                    <label
+                                      key={day}
+                                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded border cursor-pointer ${
+                                        checked
+                                          ? 'bg-[#166534] text-white border-[#166534]'
+                                          : 'bg-white text-ink-primary border-border-subtle'
+                                      }`}
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={() =>
+                                          setAssignDays((prev) =>
+                                            prev.includes(day)
+                                              ? prev.filter((x) => x !== day)
+                                              : [...prev, day]
+                                          )
+                                        }
+                                      />
+                                      <span>{DAY_SHORT_LABELS[day] || day}</span>
+                                      {isReq && (
+                                        <span className="text-[10px] opacity-80">(req)</span>
+                                      )}
+                                    </label>
+                                  );
+                                })}
+                              </div>
+                              <input
+                                type="text"
+                                value={assignNote}
+                                onChange={(e) => setAssignNote(e.target.value)}
+                                placeholder="Optional note about reporting point or responsibilities…"
+                                className="w-full px-2.5 py-1.5 text-xs rounded border border-border-subtle bg-white"
+                              />
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={assignBusy || assignDays.length === 0}
+                                  onClick={() =>
+                                    void handleApplicationDecision(
+                                      app._id,
+                                      'approved',
+                                      selectedProg?.requirements.responsibilities || 'Assigned session volunteer',
+                                      assignDays,
+                                      assignNote
+                                    )
+                                  }
+                                  className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#166534] text-white disabled:opacity-50 cursor-pointer"
+                                >
+                                  {assignBusy ? 'Saving…' : 'Send Assignment for Confirmation'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setAssignAppId(null);
+                                    setAssignDays([]);
+                                    setAssignNote('');
+                                  }}
+                                  className="px-2.5 py-1.5 text-xs rounded-lg border border-border-subtle bg-white cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
                             </div>
                           )}
-                          {app.motivationNote && (
-                            <div className="text-xs text-ink-secondary">Note: {app.motivationNote}</div>
-                          )}
                         </div>
-                        {app.status === 'pending' && (
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => void handleApplicationDecision(app._id, 'approved', selectedProg.requirements.responsibilities || 'Assigned session volunteer')}
-                              className="px-3 py-1.5 text-xs font-medium rounded-lg bg-[#166534] text-white cursor-pointer"
-                            >
-                              Approve
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleApplicationDecision(app._id, 'rejected')}
-                              className="px-3 py-1.5 text-xs font-medium rounded-lg border border-border-subtle bg-surface-muted text-[#991B1B] cursor-pointer"
-                            >
-                              Reject
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               )}
@@ -1268,7 +1601,9 @@ export function NgoProgrammesPanel({token}: {token: string | null}) {
                             <td className="py-2.5 pr-3 tabular-nums">
                               {s.sessionDateKey} · {s.startTime}–{s.endTime}
                             </td>
-                            <td className="py-2.5 pr-3">{s.assignedVolunteerIds.length}</td>
+                            <td className="py-2.5 pr-3 tabular-nums">
+                              {s.assignedVolunteerIds.length} / {(s as ProgrammeSessionDto & {volunteersRequired?: number}).volunteersRequired || selectedProg.requirements.volunteersRequired}
+                            </td>
                             <td className="py-2.5 pr-3">
                               <span className={`px-2 py-0.5 text-[11px] font-medium rounded border ${statusTone(s.status)}`}>
                                 {formatLabel(s.status)}
@@ -1295,6 +1630,7 @@ export function NgoProgrammesPanel({token}: {token: string | null}) {
                                       setSNewDate(s.sessionDateKey);
                                       setSNewStart(s.startTime);
                                       setSNewEnd(s.endTime);
+                                      setSNote('');
                                     }}
                                     className="px-2 py-1 rounded border border-border-subtle bg-surface-muted cursor-pointer"
                                   >
@@ -1543,10 +1879,20 @@ export function NgoProgrammesPanel({token}: {token: string | null}) {
               {formatLabel(sessionModal.action)} — Session #{sessionModal.session.sessionNumber}
             </h3>
             {sessionModal.action === 'reschedule' ? (
-              <div className="grid grid-cols-3 gap-2">
-                <input type="date" required value={sNewDate} onChange={(e) => setSNewDate(e.target.value)} className="px-2 py-1.5 text-xs border border-border-subtle rounded" />
-                <input type="time" required value={sNewStart} onChange={(e) => setSNewStart(e.target.value)} className="px-2 py-1.5 text-xs border border-border-subtle rounded" />
-                <input type="time" required value={sNewEnd} onChange={(e) => setSNewEnd(e.target.value)} className="px-2 py-1.5 text-xs border border-border-subtle rounded" />
+              <div className="space-y-2">
+                <div className="grid grid-cols-3 gap-2">
+                  <input type="date" required value={sNewDate} onChange={(e) => setSNewDate(e.target.value)} className="px-2 py-1.5 text-xs border border-border-subtle rounded" />
+                  <input type="time" required value={sNewStart} onChange={(e) => setSNewStart(e.target.value)} className="px-2 py-1.5 text-xs border border-border-subtle rounded" />
+                  <input type="time" required value={sNewEnd} onChange={(e) => setSNewEnd(e.target.value)} className="px-2 py-1.5 text-xs border border-border-subtle rounded" />
+                </div>
+                <textarea
+                  rows={2}
+                  required
+                  value={sNote}
+                  onChange={(e) => setSNote(e.target.value)}
+                  placeholder="Reason for rescheduling (preserved in schedule history)…"
+                  className="w-full px-3 py-2 text-xs rounded border border-border-subtle bg-surface-muted"
+                />
               </div>
             ) : (
               <textarea

@@ -25,6 +25,14 @@ import {
 import {env} from '../config/env.ts';
 import {isUnderPromotionalFrequencyCap} from './sectorNotificationService.ts';
 import {escapeHtml} from '../utils/sanitize.ts';
+import {
+  evaluateScheduleCompatibility,
+  formatWeeklyAvailabilitySummary,
+  formatWeeklyScheduleDetailedSummary,
+  resolveEffectiveProgrammeSchedule,
+  VOLUNTEER_FREQUENCY_NUMERIC,
+  type ScheduleMatchStatus,
+} from '../utils/volunteerAvailability.ts';
 
 export function generateProgrammeCode(now = new Date()): string {
   const year = now.getUTCFullYear();
@@ -89,8 +97,27 @@ export function serializeProgrammeForClient(
       responsibilities: '',
       eligibilityRequirements: '',
     },
-    schedule: prog.schedule || null,
-    scheduleSummary: formatProgrammeScheduleSummary(prog.schedule || null),
+    ...(() => {
+      const resolvedSched = resolveEffectiveProgrammeSchedule(prog);
+      return {
+        schedule: prog.schedule
+          ? {
+              ...prog.schedule,
+              weeklySchedule: resolvedSched.weeklySchedule,
+            }
+          : null,
+        weeklySchedule: resolvedSched.weeklySchedule,
+        commitmentPolicy: resolvedSched.commitmentPolicy,
+        isLegacySchedule: resolvedSched.isLegacySchedule,
+        scheduleSummary:
+          resolvedSched.weeklySchedule.length > 0
+            ? formatWeeklyScheduleDetailedSummary(
+                resolvedSched.weeklySchedule,
+                prog.schedule?.timezone
+              )
+            : formatProgrammeScheduleSummary(prog.schedule || null),
+      };
+    })(),
     safeguarding: {
       declarationAccepted: Boolean(prog.safeguarding?.declarationAccepted),
       permissionObtained: Boolean(prog.safeguarding?.permissionObtained),
@@ -136,9 +163,11 @@ export async function ensureProgrammeSessionsGenerated(
     ? new Date(programme.schedule.extendedUntil)
     : new Date(programme.schedule.endDate);
 
+  const resolvedSched = resolveEffectiveProgrammeSchedule(programme);
   const slots = generateRecurringSessionSlots({
     startDate: programme.schedule.startDate,
     endDate: effectiveEnd,
+    weeklySchedule: resolvedSched.weeklySchedule,
     recurringDays: programme.schedule.recurringDays as ProgrammeDayOfWeek[],
     startTime: programme.schedule.startTime,
     endTime: programme.schedule.endTime,
@@ -153,9 +182,8 @@ export async function ensureProgrammeSessionsGenerated(
     programmeId: programme._id,
     status: 'approved',
   })
-    .select('studentUserId')
+    .select('studentUserId assignedDays assignmentStatus')
     .lean();
-  const approvedIds = approvedApps.map((a) => a.studentUserId);
 
   const existing = await ProgrammeSession.find({
     programmeId: programme._id,
@@ -175,6 +203,19 @@ export async function ensureProgrammeSessionsGenerated(
       skippedCount += 1;
       continue;
     }
+    // Only assign volunteers confirmed for this specific day (or legacy approved apps with no day-level assignment)
+    const slotAssignedIds = approvedApps
+      .filter((a) => {
+        const assignStatus = a.assignmentStatus || 'none';
+        if (assignStatus === 'pending_confirmation' || assignStatus === 'declined') {
+          return false;
+        }
+        const days = Array.isArray(a.assignedDays) ? a.assignedDays : [];
+        if (days.length === 0) return assignStatus === 'none';
+        return days.includes(slot.dayOfWeek);
+      })
+      .map((a) => a.studentUserId);
+
     try {
       await ProgrammeSession.create({
         programmeId: programme._id,
@@ -185,11 +226,13 @@ export async function ensureProgrammeSessionsGenerated(
         startTime: slot.startTime,
         endTime: slot.endTime,
         durationMinutes: slot.durationMinutes,
+        volunteersRequired:
+          slot.volunteersRequired || programme.requirements?.volunteersRequired || 1,
         startAt: slot.startAt,
         endAt: slot.endAt,
         timezone: slot.timezone,
         status: 'scheduled',
-        assignedVolunteerIds: approvedIds,
+        assignedVolunteerIds: slotAssignedIds,
       });
       existingKeys.add(key);
       nextNum += 1;
@@ -209,31 +252,52 @@ export async function ensureProgrammeSessionsGenerated(
 
 /**
  * Attaches or detaches an approved volunteer from FUTURE non-completed/non-cancelled sessions only.
+ * Optionally filters by day-of-week (`assignedDays`) so Volunteer A can serve Mon/Wed and Volunteer B Fri.
  * Historical and completed session records are strictly preserved.
  */
 export async function syncVolunteerOnFutureSessions(
   programmeId: mongoose.Types.ObjectId | string,
   studentUserId: mongoose.Types.ObjectId | string,
   action: 'add' | 'remove',
-  now = new Date()
+  nowOrOptions: Date | {now?: Date; assignedDays?: ProgrammeDayOfWeek[]} = new Date()
 ): Promise<void> {
-  const filter = {
-    programmeId:
-      typeof programmeId === 'string' ? new mongoose.Types.ObjectId(programmeId) : programmeId,
+  const now = nowOrOptions instanceof Date ? nowOrOptions : nowOrOptions.now ?? new Date();
+  const assignedDays =
+    nowOrOptions instanceof Date ? undefined : nowOrOptions.assignedDays;
+  const progObjId =
+    typeof programmeId === 'string' ? new mongoose.Types.ObjectId(programmeId) : programmeId;
+  const studentObjId =
+    typeof studentUserId === 'string' ? new mongoose.Types.ObjectId(studentUserId) : studentUserId;
+
+  const baseFilter: Record<string, unknown> = {
+    programmeId: progObjId,
     startAt: {$gte: now},
     status: {$in: ['scheduled', 'open', 'rescheduled']},
   };
-  const studentObjId =
-    typeof studentUserId === 'string' ? new mongoose.Types.ObjectId(studentUserId) : studentUserId;
+
+  if (action === 'add' && Array.isArray(assignedDays) && assignedDays.length > 0) {
+    // First remove from future sessions NOT in assignedDays, then add to those IN assignedDays
+    await ProgrammeSession.updateMany(
+      {...baseFilter, dayOfWeek: {$nin: assignedDays}} as any,
+      {$pull: {assignedVolunteerIds: studentObjId}} as any
+    );
+    await ProgrammeSession.updateMany(
+      {...baseFilter, dayOfWeek: {$in: assignedDays}} as any,
+      {$addToSet: {assignedVolunteerIds: studentObjId}} as any
+    );
+    return;
+  }
+
   const update =
     action === 'add'
       ? {$addToSet: {assignedVolunteerIds: studentObjId}}
       : {$pull: {assignedVolunteerIds: studentObjId}};
-  await ProgrammeSession.updateMany(filter as any, update as any);
+  await ProgrammeSession.updateMany(baseFilter as any, update as any);
 }
 
 export interface ProgrammeMatchResult {
   score: number;
+  scheduleMatchStatus: ScheduleMatchStatus;
   breakdown: {
     sectorMatch: number;
     subjectMatch: number;
@@ -242,7 +306,13 @@ export interface ProgrammeMatchResult {
     locationMatch: number;
     skillsMatch: number;
     availabilityMatch: number;
+    frequencyMatch: number;
+    commitmentMatch: number;
     experienceBonus: number;
+    scheduleMatchStatus: ScheduleMatchStatus;
+    matchingDays: ProgrammeDayOfWeek[];
+    missingDays: ProgrammeDayOfWeek[];
+    meetsCommitment: boolean;
     reasons: string[];
   };
 }
@@ -253,16 +323,20 @@ function intersectCount(a: string[] = [], b: string[] = []): number {
 }
 
 /**
- * Computes transparent, advisory-only matching score (0–100) for ranking ongoing programmes
- * and applicants. NEVER auto-approves applications; beginners are never rejected.
+ * Computes transparent, advisory-only 11-factor matching score (0–100) for ranking ongoing programmes
+ * and applicants: sectors, eligibility, teaching subjects, class groups, preferred languages,
+ * teaching experience, weekly availability (per-day/slot overlap), programme schedule compatibility,
+ * location, required frequency, and commitment preference.
+ * NEVER auto-approves applications or auto-assigns volunteers; beginners are never excluded.
  */
 export function computeProgrammeMatchScore(
   programme: Pick<
     ICommunityProgramme,
-    'sector' | 'location' | 'educationDetails' | 'requirements' | 'schedule'
-  >,
+    'sector' | 'location' | 'educationDetails' | 'requirements' | 'schedule' | 'commitmentPolicy'
+  > & {applicantCategory?: string},
   pref: Partial<IStudentPreference> | null | undefined,
-  profileSkills: string[] = []
+  profileSkills: string[] = [],
+  options: {viewerClassification?: string | null} = {}
 ): ProgrammeMatchResult {
   const reasons: string[] = [];
   const sectors = pref?.interestedSectors || [];
@@ -271,15 +345,29 @@ export function computeProgrammeMatchScore(
     ...(programme.requirements?.preferredVolunteerSectors || []),
   ]);
 
+  // 1. Sectors
   let sectorMatch = 0;
   if (sectors.includes(programme.sector)) {
-    sectorMatch = 25;
+    sectorMatch = 22;
     reasons.push(`Matches your selected sector: ${programme.sector}`);
   } else if (sectors.some((s) => prefSectors.has(s))) {
-    sectorMatch = 15;
+    sectorMatch = 12;
     reasons.push('Matches a preferred volunteer sector');
   }
 
+  // 2. Eligibility note (informational; hard enforcement is server-side on apply)
+  if (options.viewerClassification) {
+    const resolvedCat = resolveEffectiveApplicantCategory(programme);
+    const eligCheck = evaluateApplicantEligibility(
+      resolvedCat.applicantCategory,
+      options.viewerClassification as any
+    );
+    if (eligCheck.eligible) {
+      reasons.push(`Eligible (${resolvedCat.applicantCategoryLabel})`);
+    }
+  }
+
+  // 3–6. Education teaching prefs (subjects, class groups, languages, experience)
   let subjectMatch = 0;
   let classGroupMatch = 0;
   let languageMatch = 0;
@@ -292,32 +380,36 @@ export function computeProgrammeMatchScore(
     const stuSubjects = teaching.subjects || [];
     if (reqSubjects.length > 0 && stuSubjects.length > 0) {
       const hits = intersectCount(reqSubjects, stuSubjects);
-      subjectMatch = Math.round((hits / reqSubjects.length) * 20);
+      subjectMatch = Math.round((hits / reqSubjects.length) * 16);
       if (hits > 0) reasons.push(`Teaching subject match (${hits}/${reqSubjects.length})`);
     }
     const reqClasses = programme.educationDetails!.classGroups || [];
     const stuClasses = teaching.classGroups || [];
     if (reqClasses.length > 0 && stuClasses.length > 0) {
       const hits = intersectCount(reqClasses, stuClasses);
-      classGroupMatch = Math.round((hits / reqClasses.length) * 12);
+      classGroupMatch = Math.round((hits / reqClasses.length) * 10);
       if (hits > 0) reasons.push(`Age/class group match (${hits}/${reqClasses.length})`);
     }
     const reqLangs = programme.educationDetails!.languagesRequired || [];
     const stuLangs = teaching.preferredLanguages || [];
     if (reqLangs.length > 0 && stuLangs.length > 0) {
       const hits = intersectCount(reqLangs, stuLangs);
-      languageMatch = Math.round((hits / reqLangs.length) * 10);
+      languageMatch = Math.round((hits / reqLangs.length) * 8);
       if (hits > 0) reasons.push(`Teaching language match (${hits}/${reqLangs.length})`);
     }
     if (teaching.experienceLevel === 'experienced') {
-      experienceBonus = 5;
+      experienceBonus = 4;
+      reasons.push('Experienced teacher bonus');
     } else if (teaching.experienceLevel === 'some_experience') {
-      experienceBonus = 3;
+      experienceBonus = 2;
+      reasons.push('Some teaching experience');
     } else if (teaching.experienceLevel === 'beginner') {
       experienceBonus = 1; // Beginners welcomed and never penalized to exclusion
+      reasons.push('Open to beginners');
     }
   }
 
+  // 7. Location
   let locationMatch = 0;
   const homeCity = (pref?.homeCity || '').trim().toLowerCase();
   const prefLocs = (pref?.preferredLocations || []).map((l) => l.trim().toLowerCase());
@@ -329,32 +421,73 @@ export function computeProgrammeMatchScore(
     (homeCity && (homeCity === district || homeCity === village)) ||
     prefLocs.some((l) => l && (l.includes(district) || (village && l.includes(village))))
   ) {
-    locationMatch = 15;
+    locationMatch = 12;
     reasons.push(`Near your location (${programme.location.district})`);
   } else if (
     (homeCity && state && homeCity.includes(state)) ||
     prefLocs.some((l) => l && state && l.includes(state))
   ) {
-    locationMatch = 8;
+    locationMatch = 6;
     reasons.push(`Within your state (${programme.location.state})`);
   }
 
+  // 8. Skills
   let skillsMatch = 0;
   const reqSkills = programme.requirements?.skillsRequired || [];
   const combinedSkills = [...new Set([...(pref?.skills || []), ...profileSkills])];
   if (reqSkills.length > 0 && combinedSkills.length > 0) {
     const hits = intersectCount(reqSkills, combinedSkills);
-    skillsMatch = Math.round((hits / reqSkills.length) * (isEdu ? 8 : 25));
+    skillsMatch = Math.round((hits / reqSkills.length) * (isEdu ? 6 : 18));
     if (hits > 0) reasons.push(`Matches ${hits} required skill(s)`);
   }
 
+  // 9–11. Weekly availability, programme schedule overlap, frequency, and commitment
+  const resolvedSched = resolveEffectiveProgrammeSchedule(programme);
+  const compat = evaluateScheduleCompatibility(
+    pref?.weeklyAvailability,
+    resolvedSched.weeklySchedule,
+    resolvedSched.commitmentPolicy
+  );
+
   let availabilityMatch = 0;
-  const prefDays = pref?.preferredDays || [];
-  const progDays = programme.schedule?.recurringDays || [];
-  if (prefDays.length > 0 && progDays.length > 0) {
-    const hits = intersectCount(progDays, prefDays);
-    availabilityMatch = Math.round((hits / progDays.length) * (isEdu ? 5 : 15));
-    if (hits > 0) reasons.push(`Fits ${hits} of your preferred day(s)`);
+  let frequencyMatch = 0;
+  let commitmentMatch = 0;
+  const availWeight = isEdu ? 14 : 26;
+
+  if (compat.status !== 'availability_missing') {
+    availabilityMatch = Math.round(compat.overlapRatio * availWeight);
+    reasons.push(compat.reason);
+
+    const freq = pref?.weeklyAvailability?.preferredFrequency;
+    if (freq) {
+      const freqNum = VOLUNTEER_FREQUENCY_NUMERIC[freq];
+      if (freq === 'flexible' && resolvedSched.commitmentPolicy.acceptFlexibleVolunteers) {
+        frequencyMatch = 4;
+        reasons.push('Flexible frequency accepted');
+      } else if (freqNum >= resolvedSched.commitmentPolicy.minWeeklyDays) {
+        frequencyMatch = 4;
+        reasons.push('Meets weekly frequency requirement');
+      }
+    }
+
+    const commit = pref?.weeklyAvailability?.preferredCommitment;
+    if (commit === 'ongoing_weekly' || commit === 'long_term') {
+      commitmentMatch = 4;
+      reasons.push('Matches ongoing programme commitment');
+    } else if (commit === 'short_term' && resolvedSched.commitmentPolicy.allowDaySelection) {
+      commitmentMatch = 2;
+    }
+  } else {
+    // Fallback soft signal ONLY from legacy preferredDays — NEVER marks as 'full' schedule match
+    const prefDays = pref?.preferredDays || [];
+    const progDays = resolvedSched.weeklySchedule.map((s) => s.dayOfWeek);
+    if (prefDays.length > 0 && progDays.length > 0) {
+      const hits = intersectCount(progDays, prefDays);
+      availabilityMatch = Math.round((hits / progDays.length) * 6);
+      if (hits > 0) reasons.push(`Fits ${hits} legacy preferred day(s) — declare full availability to confirm`);
+    } else {
+      reasons.push(compat.reason);
+    }
   }
 
   const score = Math.min(
@@ -366,11 +499,14 @@ export function computeProgrammeMatchScore(
       locationMatch +
       skillsMatch +
       availabilityMatch +
+      frequencyMatch +
+      commitmentMatch +
       experienceBonus
   );
 
   return {
     score,
+    scheduleMatchStatus: compat.status,
     breakdown: {
       sectorMatch,
       subjectMatch,
@@ -379,7 +515,13 @@ export function computeProgrammeMatchScore(
       locationMatch,
       skillsMatch,
       availabilityMatch,
+      frequencyMatch,
+      commitmentMatch,
       experienceBonus,
+      scheduleMatchStatus: compat.status,
+      matchingDays: compat.matchingDays,
+      missingDays: compat.missingDays,
+      meetsCommitment: compat.meetsCommitment,
       reasons,
     },
   };
@@ -434,7 +576,7 @@ export async function notifyStudentsMatchingProgramme(
   const prefs = await StudentPreference.find({
     interestedSectors: programme.sector,
   })
-    .select('studentUserId interestedSectors teachingPreferences homeCity preferredLocations preferredDays skills notificationPreferences')
+    .select('studentUserId interestedSectors teachingPreferences homeCity preferredLocations preferredDays weeklyAvailability skills notificationPreferences')
     .lean();
 
   if (prefs.length === 0) {
@@ -631,7 +773,7 @@ export async function getStudentApplicantSummaryForNgo(studentUserId: mongoose.T
       .select('fullName institution department yearOfStudy skills educationClassification graduationMonth graduationYear')
       .lean(),
     StudentPreference.findOne({studentUserId})
-      .select('interestedSectors teachingPreferences homeCity preferredDays')
+      .select('interestedSectors teachingPreferences homeCity preferredDays weeklyAvailability')
       .lean(),
   ]);
 
@@ -653,6 +795,17 @@ export async function getStudentApplicantSummaryForNgo(studentUserId: mongoose.T
     educationClassification: computedClassification,
     educationClassificationLabel: getEducationClassificationDisplayLabel(computedClassification),
     interestedSectors: pref?.interestedSectors || [],
+    weeklyAvailability: pref?.weeklyAvailability
+      ? {
+          configured: Boolean(pref.weeklyAvailability.configured),
+          days: pref.weeklyAvailability.days || [],
+          preferredFrequency: pref.weeklyAvailability.preferredFrequency || null,
+          preferredCommitment: pref.weeklyAvailability.preferredCommitment || null,
+          validityType: pref.weeklyAvailability.validityType || 'current',
+          availableUntilDate: pref.weeklyAvailability.availableUntilDate || null,
+          summary: formatWeeklyAvailabilitySummary(pref.weeklyAvailability),
+        }
+      : null,
     teachingPreferences: pref?.teachingPreferences
       ? {
           subjects: pref.teachingPreferences.subjects || [],

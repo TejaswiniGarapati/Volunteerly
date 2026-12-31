@@ -1,3 +1,13 @@
+import type {
+  AssignmentStatus,
+  ProfileCompletionDto,
+  ProgrammeCommitmentPolicyDto,
+  ProgrammeDayOfWeek,
+  ProgrammeWeeklyScheduleSlotDto,
+  ScheduleMatchStatus,
+  WeeklyAvailabilityDto,
+} from '../utils/volunteerAvailability';
+
 export type PublicHealthState = 'ready' | 'degraded' | 'unavailable';
 
 export interface HealthResponse {
@@ -2834,6 +2844,7 @@ export interface StudentPreferencesDto {
   maxTravelDistanceKm?: number | null;
   preferredDays: string[];
   preferredTimings: string[];
+  weeklyAvailability?: WeeklyAvailabilityDto | null;
   volunteeringMode: VolunteeringMode;
   allowMaybeReminders: boolean;
   notificationPreferences: StudentNotificationPrefsDto;
@@ -2847,6 +2858,10 @@ export interface StudentPreferencesResponse {
   preferences: StudentPreferencesDto;
   learnedAffinities: Record<string, number>;
   profileSkills: string[];
+  missingSectorSelection?: boolean;
+  missingTeachingPreferences?: boolean;
+  missingAvailability?: boolean;
+  profileCompletion?: ProfileCompletionDto;
   options: {
     categories: string[];
     sectors?: string[];
@@ -2854,6 +2869,9 @@ export interface StudentPreferencesResponse {
     timingSlots: string[];
     volunteeringModes: VolunteeringMode[];
     notificationFrequencies: NotificationFrequency[];
+    volunteerFrequencies?: string[];
+    volunteerCommitments?: string[];
+    availabilityValidityTypes?: string[];
   };
 }
 
@@ -3013,6 +3031,7 @@ export async function updateStudentPreferencesApi(
     maxTravelDistanceKm?: number | null;
     preferredDays: string[];
     preferredTimings: string[];
+    weeklyAvailability?: WeeklyAvailabilityDto | null;
     volunteeringMode: VolunteeringMode;
     allowMaybeReminders: boolean;
     notificationPreferences: Partial<StudentNotificationPrefsDto>;
@@ -5805,6 +5824,59 @@ export interface AdminSmartRecruitmentAnalyticsDto {
     programmes: number;
     total: number;
   };
+  profileCompletionGaps?: {
+    incompleteSectors: number;
+    incompleteTeachingPreferences: number;
+    incompleteAvailability: number;
+    completeProfiles: number;
+    totalProfilesEvaluated: number;
+  };
+  availabilityDistribution?: {
+    declaredCount: number;
+    undeclaredCount: number;
+    byDay: Array<{day: string; count: number}>;
+    byFrequency: Array<{frequency: string; count: number}>;
+  };
+  ngoWeeklyScheduleStats?: {
+    totalProgrammes: number;
+    customPerDaySchedules: number;
+    uniformLegacySchedules: number;
+    averageDaysPerWeek: number;
+    mustAttendAllCount: number;
+    allowDaySelectionCount: number;
+    acceptFlexibleCount: number;
+    programmes: Array<{
+      programmeId: string;
+      name: string;
+      sector: string;
+      daysPerWeek: number;
+      status: string;
+      mustAttendAllDays: boolean;
+    }>;
+  };
+  programmeMatchRates?: {
+    full: number;
+    partial: number;
+    none: number;
+    availability_missing: number;
+    assignmentPendingConfirmation: number;
+    assignmentAccepted: number;
+    assignmentDeclined: number;
+  };
+  programmeAttendanceTrends?: {
+    totalSessions: number;
+    completedSessions: number;
+    cancelledSessions: number;
+    scheduledSessions: number;
+    totalAbsencesReported: number;
+    totalCheckIns: number;
+    confirmedCheckIns: number;
+    verifiedHoursFromCheckIns: number;
+  };
+  sectorInterestsByClassification?: {
+    student: Record<string, number>;
+    graduate: Record<string, number>;
+  };
   recentAuditHistory: Array<{
     _id: string;
     action: string;
@@ -5990,7 +6062,11 @@ export interface CommunityProgrammeDto {
     sessionDurationMinutes: number;
     timezone: string;
     extendedUntil?: string | null;
+    weeklySchedule?: ProgrammeWeeklyScheduleSlotDto[];
   } | null;
+  weeklySchedule?: ProgrammeWeeklyScheduleSlotDto[];
+  commitmentPolicy?: ProgrammeCommitmentPolicyDto;
+  isLegacySchedule?: boolean;
   scheduleSummary: string;
   safeguarding: {
     declarationAccepted: boolean;
@@ -6020,9 +6096,20 @@ export interface CommunityProgrammeDto {
   totalVerifiedHours: number;
   matchScore?: number;
   matchReasons?: string[];
+  scheduleMatchStatus?: ScheduleMatchStatus;
+  matchingDays?: ProgrammeDayOfWeek[];
+  missingDays?: ProgrammeDayOfWeek[];
+  meetsCommitment?: boolean;
   myApplication?: {
     _id: string;
     status: string;
+    requestedDays?: ProgrammeDayOfWeek[];
+    assignedDays?: ProgrammeDayOfWeek[];
+    scheduleMatchStatus?: ScheduleMatchStatus;
+    assignmentStatus?: AssignmentStatus;
+    assignmentNote?: string;
+    expectedAttendanceFrequency?: string;
+    assignmentDeclineReason?: string;
     assignedResponsibilities?: string;
     totalVerifiedHours: number;
     sessionsAttendedCount: number;
@@ -6062,9 +6149,22 @@ export interface ProgrammeApplicationItemDto {
   status: string;
   motivationNote?: string;
   availabilityNote?: string;
+  requestedDays?: ProgrammeDayOfWeek[];
+  assignedDays?: ProgrammeDayOfWeek[];
+  scheduleMatchStatus?: ScheduleMatchStatus;
+  assignmentStatus?: AssignmentStatus;
+  assignmentNote?: string;
+  expectedAttendanceFrequency?: string;
+  assignmentDeclineReason?: string;
   assignedResponsibilities?: string;
   matchScore: number;
-  matchBreakdown?: {reasons?: string[]};
+  matchBreakdown?: {
+    reasons?: string[];
+    scheduleMatchStatus?: ScheduleMatchStatus;
+    matchingDays?: ProgrammeDayOfWeek[];
+    missingDays?: ProgrammeDayOfWeek[];
+    meetsCommitment?: boolean;
+  };
   totalVerifiedHours: number;
   sessionsAttendedCount: number;
   volunteer?: {
@@ -6078,6 +6178,7 @@ export interface ProgrammeApplicationItemDto {
     educationClassification?: string;
     educationClassificationLabel?: string;
     interestedSectors?: string[];
+    weeklyAvailability?: (WeeklyAvailabilityDto & {summary?: string}) | null;
     teachingPreferences?: {
       subjects: string[];
       classGroups: string[];
@@ -6129,6 +6230,9 @@ export async function fetchStudentProgrammesApi(token: string | null): Promise<{
   success: boolean;
   programmes: CommunityProgrammeDto[];
   missingSectorSelection: boolean;
+  missingTeachingPreferences?: boolean;
+  missingAvailability?: boolean;
+  profileCompletion?: ProfileCompletionDto;
 }> {
   const res = await apiFetch('/api/student/programmes', {
     method: 'GET',
@@ -6165,7 +6269,11 @@ export async function fetchStudentProgrammeScheduleApi(token: string | null): Pr
 export async function applyToProgrammeApi(
   token: string | null,
   programmeId: string,
-  payload: {motivationNote?: string; availabilityNote?: string}
+  payload: {
+    motivationNote?: string;
+    availabilityNote?: string;
+    requestedDays?: ProgrammeDayOfWeek[];
+  }
 ): Promise<{success: boolean; message: string}> {
   const res = await apiFetch(`/api/student/programmes/${encodeURIComponent(programmeId)}/apply`, {
     method: 'POST',
@@ -6173,6 +6281,23 @@ export async function applyToProgrammeApi(
     headers: {'Content-Type': 'application/json', ...authHeaders(token)},
     body: JSON.stringify(payload),
   });
+  return parseApiResponse(res);
+}
+
+export async function respondToProgrammeAssignmentApi(
+  token: string | null,
+  applicationId: string,
+  payload: {decision: 'accept' | 'decline'; reason?: string}
+): Promise<{success: boolean; message: string}> {
+  const res = await apiFetch(
+    `/api/student/programmes/applications/${encodeURIComponent(applicationId)}/assignment-response`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {'Content-Type': 'application/json', ...authHeaders(token)},
+      body: JSON.stringify(payload),
+    }
+  );
   return parseApiResponse(res);
 }
 
@@ -6320,7 +6445,14 @@ export async function decideNgoProgrammeApplicationApi(
   token: string | null,
   programmeId: string,
   applicationId: string,
-  payload: {decision: 'approved' | 'rejected'; decisionNote?: string; assignedResponsibilities?: string}
+  payload: {
+    decision: 'approved' | 'rejected';
+    decisionNote?: string;
+    assignedResponsibilities?: string;
+    assignedDays?: ProgrammeDayOfWeek[];
+    expectedAttendanceFrequency?: string;
+    assignmentNote?: string;
+  }
 ): Promise<{success: boolean}> {
   const res = await apiFetch(
     `/api/ngo/programmes/${encodeURIComponent(programmeId)}/applications/${encodeURIComponent(applicationId)}`,

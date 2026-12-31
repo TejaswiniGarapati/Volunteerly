@@ -37,6 +37,10 @@ import {
   validateMandatoryStudentSectorsInput,
   validateTeachingPreferencesInput,
 } from '../utils/volunteeringSectors.ts';
+import {
+  getProfileCompletionStatus,
+  validateWeeklyAvailabilityInput,
+} from '../utils/volunteerAvailability.ts';
 import {VerificationLog} from '../models/VerificationLog.ts';
 import {
   hashOpaqueToken,
@@ -619,6 +623,20 @@ export async function registerStudent(req: Request, res: Response): Promise<void
           reviewStatus: 'none',
           updatedAt: now,
         };
+      }
+      if (req.body?.weeklyAvailability) {
+        let parsedAvail: unknown = req.body.weeklyAvailability;
+        if (typeof parsedAvail === 'string') {
+          try {
+            parsedAvail = JSON.parse(parsedAvail);
+          } catch {
+            parsedAvail = null;
+          }
+        }
+        const availCheck = validateWeeklyAvailabilityInput(parsedAvail, {required: false});
+        if (availCheck.ok && availCheck.value.configured) {
+          prefSet.weeklyAvailability = availCheck.value;
+        }
       }
 
       await StudentPreference.findOneAndUpdate(
@@ -1599,11 +1617,21 @@ export async function login(req: Request, res: Response): Promise<void> {
   });
   setSessionCookie(res, token, 'full');
 
+  let profileCompletion: ReturnType<typeof getProfileCompletionStatus> | null = null;
+  if (user.role === 'student') {
+    const prefDoc = await StudentPreference.findOne({studentUserId: user._id})
+      .select('interestedSectors sectorOtherDescription teachingPreferences weeklyAvailability')
+      .lean()
+      .catch(() => null);
+    profileCompletion = getProfileCompletionStatus(prefDoc);
+  }
+
   res.status(200).json({
     success: true,
     mustChangePassword: false,
     token,
     user: serializeUser(user),
+    ...(profileCompletion ? {profileCompletion} : {}),
   });
 }
 
@@ -1696,10 +1724,17 @@ export async function getMe(
   }
 
   let profile: unknown = null;
+  let profileCompletion: ReturnType<typeof getProfileCompletionStatus> | null = null;
   if (user.role === 'student') {
-    profile = await StudentProfile.findOne({userId: user._id}).select(
-      '-documents.cloudinaryPublicId'
-    );
+    const [stuProfile, prefDoc] = await Promise.all([
+      StudentProfile.findOne({userId: user._id}).select('-documents.cloudinaryPublicId'),
+      StudentPreference.findOne({studentUserId: user._id})
+        .select('interestedSectors sectorOtherDescription teachingPreferences weeklyAvailability')
+        .lean()
+        .catch(() => null),
+    ]);
+    profile = stuProfile;
+    profileCompletion = getProfileCompletionStatus(prefDoc);
   } else if (user.role === 'ngo') {
     profile = await NgoProfile.findOne({userId: user._id}).select(
       '-documents.cloudinaryPublicId'
@@ -1712,6 +1747,7 @@ export async function getMe(
     scope: req.authScope,
     user: serializeUser(user),
     profile,
+    ...(profileCompletion ? {profileCompletion} : {}),
   });
 }
 

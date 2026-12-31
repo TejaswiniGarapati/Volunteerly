@@ -53,6 +53,7 @@ import {
   formatEventSectorDisplay,
   validateEventSectorInput,
 } from '../utils/volunteeringSectors.ts';
+import {getProfileCompletionStatus} from '../utils/volunteerAvailability.ts';
 import {
   evaluateApplicantEligibility,
   isValidApplicantCategory,
@@ -967,6 +968,34 @@ export async function registerForEvent(
   const shouldWaitlist =
     (isCapacityFull && joinWaitlist && waitlistAvailable) ||
     autoWaitlistFromOverflow;
+
+  // Require completed volunteering sector selection (+ teaching prefs if Education) before applying.
+  // Users retain full account/profile access and are never locked out.
+  const completionPref = await StudentPreference.findOne({studentUserId: studentUser._id})
+    .select('interestedSectors sectorOtherDescription teachingPreferences weeklyAvailability')
+    .lean()
+    .catch(() => null);
+  const completion = getProfileCompletionStatus(completionPref);
+  if (completion.missingSectorSelection) {
+    res.status(403).json({
+      success: false,
+      code: 'SECTOR_COMPLETION_REQUIRED',
+      profileCompletion: completion,
+      error:
+        'Please complete your volunteering interest sectors (select 1 to 4 sectors) in your profile before applying to events.',
+    });
+    return;
+  }
+  if (completion.missingTeachingPreferences) {
+    res.status(403).json({
+      success: false,
+      code: 'TEACHING_PREFERENCES_REQUIRED',
+      profileCompletion: completion,
+      error:
+        'Please complete your Education teaching preferences (subjects, class groups, experience level, and languages) before applying.',
+    });
+    return;
+  }
 
   const existing = await Registration.findOne({
     eventId: event._id,

@@ -59,6 +59,15 @@ import {
   type VolunteeringSector,
 } from '../utils/volunteeringSectors.ts';
 import {
+  AVAILABILITY_VALIDITY_TYPES,
+  EMPTY_WEEKLY_AVAILABILITY,
+  VOLUNTEER_COMMITMENTS,
+  VOLUNTEER_FREQUENCIES,
+  getProfileCompletionStatus,
+  validateWeeklyAvailabilityInput,
+  type WeeklyAvailabilityConfig,
+} from '../utils/volunteerAvailability.ts';
+import {
   OFFLINE_EXTENSION_DAYS,
   addCalendarDaysInTimezone,
   normalizeEventTimezone,
@@ -111,6 +120,7 @@ function buildDefaultPreferencePayload() {
     preferredLocations: [] as string[],
     preferredDays: [] as DayOfWeek[],
     preferredTimings: [] as TimingSlot[],
+    weeklyAvailability: {...EMPTY_WEEKLY_AVAILABILITY, days: []},
     volunteeringMode: 'both' as VolunteeringMode,
     allowMaybeReminders: true,
     homeCity: '',
@@ -151,6 +161,7 @@ function serializePreferenceResponse(
     preferredLocations?: string[];
     preferredDays?: DayOfWeek[];
     preferredTimings?: TimingSlot[];
+    weeklyAvailability?: WeeklyAvailabilityConfig | null;
     volunteeringMode?: VolunteeringMode;
     allowMaybeReminders?: boolean;
     homeCity?: string;
@@ -204,6 +215,18 @@ function serializePreferenceResponse(
           preferredLocations: pref.preferredLocations || [],
           preferredDays: pref.preferredDays || [],
           preferredTimings: pref.preferredTimings || [],
+          weeklyAvailability: pref.weeklyAvailability
+            ? {
+                configured: Boolean(pref.weeklyAvailability.configured),
+                days: pref.weeklyAvailability.days || [],
+                preferredFrequency: pref.weeklyAvailability.preferredFrequency || null,
+                preferredCommitment: pref.weeklyAvailability.preferredCommitment || null,
+                validityType: pref.weeklyAvailability.validityType || 'current',
+                availableUntilDate: pref.weeklyAvailability.availableUntilDate || null,
+                routineNote: pref.weeklyAvailability.routineNote || '',
+                updatedAt: pref.weeklyAvailability.updatedAt || null,
+              }
+            : {...EMPTY_WEEKLY_AVAILABILITY, days: []},
           volunteeringMode: pref.volunteeringMode || 'both',
           allowMaybeReminders: pref.allowMaybeReminders !== false,
           homeCity: pref.homeCity || '',
@@ -236,15 +259,15 @@ function serializePreferenceResponse(
     // Strictly separated soft learned affinities (read-only signal, never overwrites explicit choices)
     learnedAffinities: serializeAffinities(pref?.categoryAffinities),
     profileSkills,
-    missingSectorSelection:
-      !pref || !Array.isArray(pref.interestedSectors) || pref.interestedSectors.length === 0,
-    missingTeachingPreferences:
-      Boolean(pref?.interestedSectors?.includes('Education')) &&
-      (!pref?.teachingPreferences ||
-        !pref.teachingPreferences.subjects?.length ||
-        !pref.teachingPreferences.classGroups?.length ||
-        !pref.teachingPreferences.experienceLevel ||
-        !pref.teachingPreferences.preferredLanguages?.length),
+    ...(() => {
+      const pc = getProfileCompletionStatus(pref);
+      return {
+        missingSectorSelection: pc.missingSectorSelection,
+        missingTeachingPreferences: pc.missingTeachingPreferences,
+        missingAvailability: pc.missingAvailability,
+        profileCompletion: pc,
+      };
+    })(),
     options: {
       categories: [...VOLUNTEERING_CATEGORIES],
       sectors: [...VOLUNTEERING_SECTORS],
@@ -261,6 +284,9 @@ function serializePreferenceResponse(
       timingSlots: [...TIMING_SLOTS],
       volunteeringModes: [...VOLUNTEERING_MODES],
       notificationFrequencies: [...NOTIFICATION_FREQUENCIES],
+      volunteerFrequencies: [...VOLUNTEER_FREQUENCIES],
+      volunteerCommitments: [...VOLUNTEER_COMMITMENTS],
+      availabilityValidityTypes: [...AVAILABILITY_VALIDITY_TYPES],
     },
   };
 }
@@ -500,6 +526,33 @@ export async function updateStudentPreferences(
       'preferredTimings'
     );
     updatedFields.push('preferredTimings');
+  }
+
+  if ('weeklyAvailability' in payload) {
+    const availCheck = validateWeeklyAvailabilityInput(payload.weeklyAvailability, {
+      required: false,
+    });
+    if (!availCheck.ok) {
+      res.status(400).json({
+        success: false,
+        code: 'INVALID_WEEKLY_AVAILABILITY',
+        error: availCheck.error,
+      });
+      return;
+    }
+    pref.weeklyAvailability = availCheck.value;
+    // Keep legacy preferredDays/preferredTimings loosely synced for backward compatibility
+    if (availCheck.value.days.length > 0) {
+      pref.preferredDays = availCheck.value.days.map((d) => d.dayOfWeek) as DayOfWeek[];
+      const slotSet = new Set<TimingSlot>();
+      for (const d of availCheck.value.days) {
+        if (d.morning) slotSet.add('morning');
+        if (d.afternoon) slotSet.add('afternoon');
+        if (d.evening) slotSet.add('evening');
+      }
+      if (slotSet.size > 0) pref.preferredTimings = Array.from(slotSet);
+    }
+    updatedFields.push('weeklyAvailability');
   }
 
   if ('volunteeringMode' in payload) {

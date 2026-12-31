@@ -16,6 +16,7 @@ import {
   fetchStudentProgrammeScheduleApi,
   fetchStudentProgrammesApi,
   reportProgrammeIncidentApi,
+  respondToProgrammeAssignmentApi,
   scanStudentProgrammeQrApi,
   withdrawProgrammeApplicationApi,
   type CommunityProgrammeDto,
@@ -24,6 +25,12 @@ import {
 } from '../services/api';
 import {getTeachingExperienceLabel} from '../utils/volunteeringSectors';
 import {getApplicantCategoryMeta} from '../utils/applicantEligibility';
+import {
+  DAY_SHORT_LABELS,
+  getAssignmentStatusBadge,
+  getScheduleMatchBadge,
+  type ProgrammeDayOfWeek,
+} from '../utils/volunteerAvailability';
 
 type Tab = 'discover' | 'schedule' | 'attendance' | 'qr';
 
@@ -93,6 +100,7 @@ export function StudentProgrammesPanel({
 
   const [programmes, setProgrammes] = useState<CommunityProgrammeDto[]>([]);
   const [missingSectorSelection, setMissingSectorSelection] = useState(false);
+  const [missingAvailability, setMissingAvailability] = useState(false);
 
   const [applications, setApplications] = useState<ProgrammeApplicationItemDto[]>([]);
   const [sessions, setSessions] = useState<ProgrammeSessionDto[]>([]);
@@ -114,7 +122,13 @@ export function StudentProgrammesPanel({
   const [applyTarget, setApplyTarget] = useState<CommunityProgrammeDto | null>(null);
   const [motivationNote, setMotivationNote] = useState('');
   const [availabilityNote, setAvailabilityNote] = useState('');
+  const [requestedDays, setRequestedDays] = useState<ProgrammeDayOfWeek[]>([]);
   const [submittingApply, setSubmittingApply] = useState(false);
+
+  // Assignment confirmation state
+  const [respondingId, setRespondingId] = useState<string | null>(null);
+  const [declineTargetId, setDeclineTargetId] = useState<string | null>(null);
+  const [declineReason, setDeclineReason] = useState('');
 
   // QR scan state
   const [qrTokenInput, setQrTokenInput] = useState('');
@@ -141,6 +155,7 @@ export function StudentProgrammesPanel({
       ]);
       setProgrammes(listRes.programmes || []);
       setMissingSectorSelection(Boolean(listRes.missingSectorSelection));
+      setMissingAvailability(Boolean(listRes.missingAvailability));
       setApplications(schedRes.applications || []);
       setSessions(schedRes.sessions || []);
       setAttendance(schedRes.attendance || []);
@@ -162,17 +177,28 @@ export function StudentProgrammesPanel({
   async function handleApplySubmit(e: FormEvent) {
     e.preventDefault();
     if (!applyTarget) return;
+    const schedDays = (
+      applyTarget.weeklySchedule && applyTarget.weeklySchedule.length > 0
+        ? applyTarget.weeklySchedule.map((s) => s.dayOfWeek)
+        : (applyTarget.schedule?.recurringDays || [])
+    ) as ProgrammeDayOfWeek[];
+    if (schedDays.length > 0 && requestedDays.length === 0) {
+      setBanner({type: 'error', text: 'Select at least one programme day you can attend.'});
+      return;
+    }
     setSubmittingApply(true);
     setBanner(null);
     try {
       const res = await applyToProgrammeApi(token, applyTarget._id, {
         motivationNote: motivationNote.trim() || undefined,
         availabilityNote: availabilityNote.trim() || undefined,
+        requestedDays: requestedDays.length > 0 ? requestedDays : undefined,
       });
       setBanner({type: 'success', text: res.message || 'Application submitted for NGO review.'});
       setApplyTarget(null);
       setMotivationNote('');
       setAvailabilityNote('');
+      setRequestedDays([]);
       await loadAll();
     } catch (err) {
       setBanner({
@@ -181,6 +207,35 @@ export function StudentProgrammesPanel({
       });
     } finally {
       setSubmittingApply(false);
+    }
+  }
+
+  async function handleAssignmentResponse(applicationId: string, decision: 'accept' | 'decline') {
+    setRespondingId(applicationId);
+    setBanner(null);
+    try {
+      const res = await respondToProgrammeAssignmentApi(token, applicationId, {
+        decision,
+        reason: decision === 'decline' ? declineReason.trim() || undefined : undefined,
+      });
+      setBanner({
+        type: 'success',
+        text:
+          res.message ||
+          (decision === 'accept'
+            ? 'Assignment confirmed. Your assigned recurring sessions are now active.'
+            : 'Assignment declined. The NGO has been notified.'),
+      });
+      setDeclineTargetId(null);
+      setDeclineReason('');
+      await loadAll();
+    } catch (err) {
+      setBanner({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Could not save your assignment response.',
+      });
+    } finally {
+      setRespondingId(null);
     }
   }
 
@@ -282,10 +337,15 @@ export function StudentProgrammesPanel({
         </button>
       </div>
 
-      {missingSectorSelection && (
+      {(missingSectorSelection || missingAvailability) && (
         <div className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB] p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="text-sm text-[#92400E]">
-            <strong>Action needed:</strong> Select 1–4 volunteering sectors in your Interests section to unlock accurate programme matching.
+            <strong>Action needed:</strong>{' '}
+            {missingSectorSelection && missingAvailability
+              ? 'Select 1–4 volunteering sectors and declare your weekly availability before applying to recurring programmes.'
+              : missingSectorSelection
+                ? 'Select 1–4 volunteering sectors in your Interests section to unlock accurate programme matching.'
+                : 'Declare your weekly availability in My Volunteering Availability before applying to recurring programmes.'}
           </div>
           {onOpenInterests && (
             <button
@@ -293,7 +353,7 @@ export function StudentProgrammesPanel({
               onClick={onOpenInterests}
               className="px-3 py-1.5 text-xs font-medium rounded-lg bg-[#92400E] text-white cursor-pointer"
             >
-              Update Sectors
+              {missingSectorSelection ? 'Update Sectors & Availability' : 'Update Availability'}
             </button>
           )}
         </div>
@@ -448,6 +508,51 @@ export function StudentProgrammesPanel({
                       </div>
                     </div>
 
+                    {((prog.weeklySchedule && prog.weeklySchedule.length > 0) || prog.scheduleMatchStatus) && (
+                      <div className="rounded-lg border border-border-subtle bg-surface-muted p-3 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-ink-primary">
+                            Weekly Schedule &amp; Availability Fit
+                          </span>
+                          {prog.scheduleMatchStatus && (() => {
+                            const badge = getScheduleMatchBadge(prog.scheduleMatchStatus);
+                            return (
+                              <span className={`px-2 py-0.5 text-[10px] font-semibold rounded border ${badge.className}`}>
+                                {badge.label}
+                              </span>
+                            );
+                          })()}
+                        </div>
+                        {prog.weeklySchedule && prog.weeklySchedule.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {prog.weeklySchedule.map((slot) => {
+                              const isMatched = prog.matchingDays?.includes(slot.dayOfWeek);
+                              return (
+                                <span
+                                  key={`${prog._id}-${slot.dayOfWeek}`}
+                                  className={`px-2 py-0.5 text-[11px] rounded border tabular-nums ${
+                                    isMatched
+                                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                                      : 'bg-surface border-border-subtle text-ink-secondary'
+                                  }`}
+                                >
+                                  {DAY_SHORT_LABELS[slot.dayOfWeek] || slot.dayOfWeek} {slot.startTime}–{slot.endTime} ({slot.volunteersRequired} needed)
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+                        {prog.commitmentPolicy && (
+                          <div className="text-[11px] text-ink-secondary">
+                            {prog.commitmentPolicy.mustAttendAllDays
+                              ? 'Commitment: Must attend all scheduled days each week'
+                              : `Commitment: ${prog.commitmentPolicy.allowDaySelection ? 'Choose preferred days' : 'Assigned by NGO'} · Min ${prog.commitmentPolicy.minWeeklyDays || 1} day(s)/week`}
+                            {prog.commitmentPolicy.acceptFlexibleVolunteers ? ' · Flexible volunteers welcome' : ''}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     {prog.educationDetails && (
                       <div className="rounded-lg border border-border-subtle bg-surface-muted p-3 text-xs space-y-1">
                         <div className="font-medium text-ink-primary">Education Focus</div>
@@ -506,7 +611,18 @@ export function StudentProgrammesPanel({
                         <button
                           type="button"
                           onClick={() => {
+                            const progDays = (
+                              prog.weeklySchedule && prog.weeklySchedule.length > 0
+                                ? prog.weeklySchedule.map((s) => s.dayOfWeek)
+                                : (prog.schedule?.recurringDays || [])
+                            ) as ProgrammeDayOfWeek[];
+                            const initialDays = prog.commitmentPolicy?.mustAttendAllDays
+                              ? progDays
+                              : prog.matchingDays && prog.matchingDays.length > 0
+                                ? prog.matchingDays
+                                : progDays;
                             setApplyTarget(prog);
+                            setRequestedDays(initialDays);
                             setMotivationNote('');
                             setAvailabilityNote('');
                           }}
@@ -551,46 +667,169 @@ export function StudentProgrammesPanel({
               </p>
             ) : (
               <div className="space-y-3">
-                {applications.map((app) => (
-                  <div
-                    key={app._id}
-                    className="rounded-lg border border-border-subtle p-4 flex flex-wrap items-start justify-between gap-3"
-                  >
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-medium text-sm text-ink-primary">
-                          {app.programme?.name || 'Community Programme'}
-                        </span>
-                        <span
-                          className={`px-2 py-0.5 text-[11px] font-medium rounded border ${statusTone(
-                            app.status
-                          )}`}
-                        >
-                          {formatLabel(app.status)}
-                        </span>
+                {applications.map((app) => {
+                  const needsConfirmation =
+                    app.status === 'approved' && app.assignmentStatus === 'pending_confirmation';
+                  const assignBadge =
+                    app.assignmentStatus && app.assignmentStatus !== 'none'
+                      ? getAssignmentStatusBadge(app.assignmentStatus)
+                      : null;
+                  const matchBadge = app.scheduleMatchStatus
+                    ? getScheduleMatchBadge(app.scheduleMatchStatus)
+                    : null;
+                  return (
+                    <div
+                      key={app._id}
+                      className={`rounded-lg border p-4 space-y-3 ${
+                        needsConfirmation
+                          ? 'border-amber-300 bg-amber-50/40'
+                          : 'border-border-subtle'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-medium text-sm text-ink-primary">
+                              {app.programme?.name || 'Community Programme'}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 text-[11px] font-medium rounded border ${statusTone(
+                                app.status
+                              )}`}
+                            >
+                              {formatLabel(app.status)}
+                            </span>
+                            {assignBadge && (
+                              <span
+                                className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${assignBadge.className}`}
+                              >
+                                {assignBadge.label}
+                              </span>
+                            )}
+                            {matchBadge && (
+                              <span
+                                className={`px-2 py-0.5 text-[10px] font-medium rounded border ${matchBadge.className}`}
+                              >
+                                {matchBadge.label}
+                              </span>
+                            )}
+                          </div>
+                          {(app.requestedDays?.length || app.assignedDays?.length) ? (
+                            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-secondary">
+                              {app.requestedDays && app.requestedDays.length > 0 && (
+                                <span>
+                                  <strong className="text-ink-primary">Requested days:</strong>{' '}
+                                  {app.requestedDays.map((d) => DAY_SHORT_LABELS[d] || d).join(', ')}
+                                </span>
+                              )}
+                              {app.assignedDays && app.assignedDays.length > 0 && (
+                                <span>
+                                  <strong className="text-ink-primary">Assigned days:</strong>{' '}
+                                  {app.assignedDays.map((d) => DAY_SHORT_LABELS[d] || d).join(', ')}
+                                </span>
+                              )}
+                              {app.expectedAttendanceFrequency && (
+                                <span>
+                                  <strong className="text-ink-primary">Frequency:</strong>{' '}
+                                  {app.expectedAttendanceFrequency}
+                                </span>
+                              )}
+                            </div>
+                          ) : null}
+                          {app.assignedResponsibilities && (
+                            <div className="text-xs text-ink-secondary">
+                              <strong className="text-ink-primary">Assigned responsibilities:</strong>{' '}
+                              {app.assignedResponsibilities}
+                            </div>
+                          )}
+                          {app.assignmentNote && (
+                            <div className="text-xs text-ink-secondary">
+                              <strong className="text-ink-primary">NGO assignment note:</strong>{' '}
+                              {app.assignmentNote}
+                            </div>
+                          )}
+                          {app.assignmentDeclineReason && (
+                            <div className="text-xs text-rose-800">
+                              <strong>Decline reason:</strong> {app.assignmentDeclineReason}
+                            </div>
+                          )}
+                          <div className="text-xs text-ink-secondary">
+                            Verified hours: <strong>{(app.totalVerifiedHours || 0).toFixed(1)}</strong> · Sessions attended:{' '}
+                            <strong>{app.sessionsAttendedCount || 0}</strong>
+                          </div>
+                        </div>
+                        {['pending', 'approved'].includes(app.status) && (
+                          <button
+                            type="button"
+                            onClick={() => setWithdrawTargetId(app._id)}
+                            className="px-2.5 py-1 text-xs rounded-lg border border-border-subtle bg-surface-muted text-ink-secondary hover:text-[#991B1B] cursor-pointer"
+                          >
+                            Withdraw
+                          </button>
+                        )}
                       </div>
-                      {app.assignedResponsibilities && (
-                        <div className="text-xs text-ink-secondary">
-                          <strong className="text-ink-primary">Assigned responsibilities:</strong>{' '}
-                          {app.assignedResponsibilities}
+
+                      {needsConfirmation && (
+                        <div className="rounded-lg border border-amber-200 bg-white p-3 space-y-2">
+                          <div className="text-xs text-amber-900">
+                            Please confirm whether you can commit to the assigned day(s) above. Recurring sessions are activated on your schedule only after you accept.
+                          </div>
+                          {declineTargetId === app._id ? (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <input
+                                type="text"
+                                value={declineReason}
+                                onChange={(e) => setDeclineReason(e.target.value)}
+                                placeholder="Optional reason for declining this schedule…"
+                                className="flex-1 min-w-[200px] px-2.5 py-1.5 text-xs rounded-lg border border-border-subtle bg-surface-muted"
+                              />
+                              <button
+                                type="button"
+                                disabled={respondingId === app._id}
+                                onClick={() => void handleAssignmentResponse(app._id, 'decline')}
+                                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-[#991B1B] text-white disabled:opacity-50 cursor-pointer"
+                              >
+                                {respondingId === app._id ? 'Saving…' : 'Confirm Decline'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDeclineTargetId(null);
+                                  setDeclineReason('');
+                                }}
+                                className="px-2.5 py-1.5 text-xs rounded-lg border border-border-subtle bg-surface-muted cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={respondingId === app._id}
+                                onClick={() => void handleAssignmentResponse(app._id, 'accept')}
+                                className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-[#166534] text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                              >
+                                {respondingId === app._id ? 'Confirming…' : 'Accept Assignment'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={respondingId === app._id}
+                                onClick={() => {
+                                  setDeclineTargetId(app._id);
+                                  setDeclineReason('');
+                                }}
+                                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
+                              >
+                                Decline Assignment
+                              </button>
+                            </div>
+                          )}
                         </div>
                       )}
-                      <div className="text-xs text-ink-secondary">
-                        Verified hours: <strong>{(app.totalVerifiedHours || 0).toFixed(1)}</strong> · Sessions attended:{' '}
-                        <strong>{app.sessionsAttendedCount || 0}</strong>
-                      </div>
                     </div>
-                    {['pending', 'approved'].includes(app.status) && (
-                      <button
-                        type="button"
-                        onClick={() => setWithdrawTargetId(app._id)}
-                        className="px-2.5 py-1 text-xs rounded-lg border border-border-subtle bg-surface-muted text-ink-secondary hover:text-[#991B1B] cursor-pointer"
-                      >
-                        Withdraw
-                      </button>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -737,6 +976,70 @@ export function StudentProgrammesPanel({
                 Your verified profile details and self-declared teaching preferences (for Education programmes) are shared without private ID documents or phone/email.
               </p>
             </div>
+            {(() => {
+              const slots =
+                applyTarget.weeklySchedule && applyTarget.weeklySchedule.length > 0
+                  ? applyTarget.weeklySchedule
+                  : (applyTarget.schedule?.recurringDays || []).map((d) => ({
+                      dayOfWeek: d as ProgrammeDayOfWeek,
+                      startTime: applyTarget.schedule?.startTime || '09:00',
+                      endTime: applyTarget.schedule?.endTime || '12:00',
+                      volunteersRequired: applyTarget.requirements.volunteersRequired,
+                    }));
+              if (slots.length === 0) return null;
+              const mustAll = Boolean(applyTarget.commitmentPolicy?.mustAttendAllDays);
+              const minDays = applyTarget.commitmentPolicy?.minWeeklyDays || 1;
+              return (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-medium text-ink-primary">
+                      Select the day(s) you can attend *
+                    </label>
+                    <span className="text-[11px] text-ink-secondary">
+                      {mustAll
+                        ? 'Must attend all days'
+                        : `Min ${minDays} day(s)/week`}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {slots.map((slot) => {
+                      const checked = requestedDays.includes(slot.dayOfWeek);
+                      const isMatch = applyTarget.matchingDays?.includes(slot.dayOfWeek);
+                      return (
+                        <label
+                          key={slot.dayOfWeek}
+                          className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-xs cursor-pointer ${
+                            checked
+                              ? 'border-ink-primary bg-surface-muted text-ink-primary'
+                              : 'border-border-subtle bg-surface text-ink-secondary'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={mustAll}
+                            onChange={() => {
+                              setRequestedDays((prev) =>
+                                prev.includes(slot.dayOfWeek)
+                                  ? prev.filter((x) => x !== slot.dayOfWeek)
+                                  : [...prev, slot.dayOfWeek]
+                              );
+                            }}
+                          />
+                          <span className="flex-1 tabular-nums">
+                            <strong>{DAY_SHORT_LABELS[slot.dayOfWeek] || slot.dayOfWeek}</strong>{' '}
+                            {slot.startTime}–{slot.endTime}
+                          </span>
+                          {isMatch && (
+                            <span className="text-[10px] font-medium text-emerald-700">Matches</span>
+                          )}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
             <div>
               <label className="block text-xs font-medium text-ink-primary mb-1">
                 Why would you like to join this programme?
@@ -752,7 +1055,7 @@ export function StudentProgrammesPanel({
             </div>
             <div>
               <label className="block text-xs font-medium text-ink-primary mb-1">
-                Your recurring availability note
+                Additional availability note (optional)
               </label>
               <input
                 type="text"

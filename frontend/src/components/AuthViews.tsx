@@ -18,6 +18,12 @@ import {
   buildGraduationYearOptions,
   type VolunteeringSector,
 } from '../utils/volunteeringSectors';
+import {WeeklyAvailabilityEditor} from './WeeklyAvailabilityEditor';
+import {
+  EMPTY_WEEKLY_AVAILABILITY,
+  validateWeeklyAvailabilityClient,
+  type WeeklyAvailabilityDto,
+} from '../utils/volunteerAvailability';
 
 export function SignInPanel({
   onSwitchToRegister,
@@ -284,6 +290,10 @@ export function RegistrationPortal() {
   const [teachingPreferences, setTeachingPreferences] = useState<TeachingPreferencesDto>({
     ...EMPTY_TEACHING_PREFERENCES,
   });
+  const [weeklyAvailability, setWeeklyAvailability] = useState<WeeklyAvailabilityDto>({
+    ...EMPTY_WEEKLY_AVAILABILITY,
+  });
+  const [showAvailabilitySignup, setShowAvailabilitySignup] = useState(false);
 
   // NGO fields
   const [organizationName, setOrganizationName] = useState('');
@@ -464,6 +474,17 @@ export function RegistrationPortal() {
     }
     if (hasEducation) {
       fd.append('teachingPreferences', JSON.stringify(teachingPreferences));
+    }
+    if (weeklyAvailability.days.length > 0) {
+      const availErr = validateWeeklyAvailabilityClient(weeklyAvailability, true);
+      if (availErr) {
+        setError(availErr);
+        return;
+      }
+      fd.append(
+        'weeklyAvailability',
+        JSON.stringify({...weeklyAvailability, configured: true})
+      );
     }
     fd.append('studentRollNumber', studentRollNumber);
     fd.append('docType', studentDocType);
@@ -843,6 +864,32 @@ export function RegistrationPortal() {
                 required
               />
             )}
+            <div className="pt-3 border-t border-border-subtle space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-ink-primary">
+                    My Volunteering Availability (Optional now — required for recurring programmes)
+                  </div>
+                  <p className="text-[11px] text-ink-secondary">
+                    Declare the days and time windows you are usually free so NGOs can match you accurately.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAvailabilitySignup((v) => !v)}
+                  className="px-2.5 py-1 text-xs font-medium rounded-lg border border-border-subtle bg-surface hover:bg-surface-muted cursor-pointer"
+                >
+                  {showAvailabilitySignup ? 'Hide' : weeklyAvailability.days.length > 0 ? 'Edit' : 'Add now'}
+                </button>
+              </div>
+              {showAvailabilitySignup && (
+                <WeeklyAvailabilityEditor
+                  value={weeklyAvailability}
+                  onChange={setWeeklyAvailability}
+                  required={false}
+                />
+              )}
+            </div>
           </div>
           <div className="md:col-span-2 space-y-1.5">
             <label className="block text-xs font-medium text-ink-primary">

@@ -25,6 +25,7 @@ export interface IProgrammeSession extends Document {
   startAt: Date;
   endAt: Date;
   timezone: string;
+  volunteersRequired?: number;
   status: ProgrammeSessionStatus;
   assignedVolunteerIds: mongoose.Types.ObjectId[];
   activityReport: string;
@@ -43,6 +44,17 @@ export interface IProgrammeSession extends Document {
     changedAt: Date;
     changedByUserId: mongoose.Types.ObjectId;
   } | null;
+  scheduleChangeHistory?: Array<{
+    previousDateKey: string;
+    previousStartTime: string;
+    previousEndTime: string;
+    newDateKey: string;
+    newStartTime: string;
+    newEndTime: string;
+    reason: string;
+    changedAt: Date;
+    changedByUserId: mongoose.Types.ObjectId;
+  }>;
   absences: ISessionAbsenceReport[];
   completedAt?: Date | null;
   completedByUserId?: mongoose.Types.ObjectId | null;
@@ -83,6 +95,7 @@ const programmeSessionSchema = new Schema<IProgrammeSession>(
     startAt: {type: Date, required: true, index: true},
     endAt: {type: Date, required: true},
     timezone: {type: String, default: 'Asia/Kolkata', trim: true},
+    volunteersRequired: {type: Number, default: 1, min: 1, max: 500},
     status: {
       type: String,
       enum: PROGRAMME_SESSION_STATUSES,
@@ -115,6 +128,25 @@ const programmeSessionSchema = new Schema<IProgrammeSession>(
         {_id: false}
       ),
       default: null,
+    },
+    scheduleChangeHistory: {
+      type: [
+        new Schema(
+          {
+            previousDateKey: {type: String, required: true},
+            previousStartTime: {type: String, required: true},
+            previousEndTime: {type: String, required: true},
+            newDateKey: {type: String, required: true},
+            newStartTime: {type: String, required: true},
+            newEndTime: {type: String, required: true},
+            reason: {type: String, default: '', maxlength: 500},
+            changedAt: {type: Date, default: Date.now},
+            changedByUserId: {type: Schema.Types.ObjectId, ref: 'User', required: true},
+          },
+          {_id: false}
+        ),
+      ],
+      default: [],
     },
     absences: {type: [absenceSchema], default: []},
     completedAt: {type: Date, default: null},

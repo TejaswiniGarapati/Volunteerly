@@ -11,10 +11,18 @@ import {NgoProfile} from '../models/NgoProfile.ts';
 import {Notification} from '../models/Notification.ts';
 import {NotificationLog} from '../models/NotificationLog.ts';
 import {ProgrammeApplication} from '../models/ProgrammeApplication.ts';
+import {ProgrammeQrCheckIn} from '../models/ProgrammeQr.ts';
+import {ProgrammeSession} from '../models/ProgrammeSession.ts';
 import {Registration} from '../models/Registration.ts';
 import {StudentPreference} from '../models/StudentPreference.ts';
 import {StudentProfile} from '../models/StudentProfile.ts';
 import {User} from '../models/User.ts';
+import {
+  WEEKLY_DAY_ORDER,
+  VOLUNTEER_FREQUENCIES,
+  getProfileCompletionStatus,
+  resolveEffectiveProgrammeSchedule,
+} from '../utils/volunteerAvailability.ts';
 import {resolveEffectiveApplicantCategory} from '../utils/applicantEligibility.ts';
 import {
   GRADUATION_CLASSIFICATION_JOB_KEY,
@@ -470,11 +478,15 @@ export async function getAdminSmartRecruitmentAnalytics(
     progApps,
     attendanceRows,
     eduNotifications,
+    programmeSessions,
+    programmeCheckIns,
   ] = await Promise.all([
     StudentProfile.find({})
       .select('userId graduationMonth graduationYear educationClassification graduationReviewStatus')
       .lean(),
-    StudentPreference.find({}).select('studentUserId interestedSectors').lean(),
+    StudentPreference.find({})
+      .select('studentUserId interestedSectors sectorOtherDescription teachingPreferences weeklyAvailability')
+      .lean(),
     Event.find({})
       .select(
         'ngoUserId title sector sectorOtherDescription sectorClassificationStatus applicantCategory applicantCategoryDefaulted eligibilityRejectionCount status recruitmentStatus maxVolunteers overflowBuffer registeredCount registrationDeadline extendedApplicationCloseAt applicationCloseAt startDate endDate createdAt'
@@ -507,7 +519,7 @@ export async function getAdminSmartRecruitmentAnalytics(
       .lean(),
     Promise.resolve(
       CommunityProgramme.find({})
-        .select('sector applicantCategory applicantCategoryDefaulted eligibilityRejectionCount status totalVerifiedHours approvedVolunteerCount')
+        .select('name sector applicantCategory applicantCategoryDefaulted eligibilityRejectionCount status totalVerifiedHours approvedVolunteerCount schedule commitmentPolicy requirements')
         .lean()
     ).catch(() => []),
     Promise.resolve(
@@ -517,7 +529,7 @@ export async function getAdminSmartRecruitmentAnalytics(
     ).catch(() => []),
     Promise.resolve(
       ProgrammeApplication.find({})
-        .select('programmeId studentUserId status totalVerifiedHours')
+        .select('programmeId studentUserId status totalVerifiedHours scheduleMatchStatus assignmentStatus assignedDays')
         .lean()
     ).catch(() => []),
     Promise.resolve(
@@ -528,6 +540,16 @@ export async function getAdminSmartRecruitmentAnalytics(
     Promise.resolve(
       Notification.find({'metadata.sector': 'Education'})
         .select('emailSent emailError metadata createdAt')
+        .lean()
+    ).catch(() => []),
+    Promise.resolve(
+      ProgrammeSession.find({})
+        .select('status absences durationMinutes')
+        .lean()
+    ).catch(() => []),
+    Promise.resolve(
+      ProgrammeQrCheckIn.find({})
+        .select('status calculatedHours')
         .lean()
     ).catch(() => []),
   ]);
@@ -781,6 +803,152 @@ export async function getAdminSmartRecruitmentAnalytics(
     }
   }
 
+  // Compute real-DB profile completion gaps, availability distribution, and sector-by-classification breakdown
+  const profileCompletionGaps = {
+    incompleteSectors: 0,
+    incompleteTeachingPreferences: 0,
+    incompleteAvailability: 0,
+    completeProfiles: 0,
+    totalProfilesEvaluated: Math.max(profiles.length, prefs.length),
+  };
+  const availabilityByDay: Record<string, number> = Object.fromEntries(
+    WEEKLY_DAY_ORDER.map((d) => [d, 0])
+  );
+  const availabilityByFrequency: Record<string, number> = Object.fromEntries(
+    VOLUNTEER_FREQUENCIES.map((f) => [f, 0])
+  );
+  const sectorInterestsByClassification = {
+    student: Object.fromEntries(VOLUNTEERING_SECTORS.map((s) => [s, 0])),
+    graduate: Object.fromEntries(VOLUNTEERING_SECTORS.map((s) => [s, 0])),
+  };
+  let availabilityDeclaredCount = 0;
+
+  for (const pref of prefs) {
+    const pc = getProfileCompletionStatus(pref);
+    if (pc.missingSectorSelection) profileCompletionGaps.incompleteSectors += 1;
+    if (pc.missingTeachingPreferences) profileCompletionGaps.incompleteTeachingPreferences += 1;
+    if (pc.missingAvailability) profileCompletionGaps.incompleteAvailability += 1;
+    if (pc.isComplete) profileCompletionGaps.completeProfiles += 1;
+
+    const cls = userClassificationMap.get(String(pref.studentUserId)) || 'pending_graduation_info';
+    const sectors = Array.isArray(pref.interestedSectors) ? pref.interestedSectors : [];
+    if (cls === 'student' || cls === 'graduate') {
+      for (const s of sectors) {
+        if (s in sectorInterestsByClassification[cls]) {
+          sectorInterestsByClassification[cls][s] += 1;
+        }
+      }
+    }
+
+    const wa = pref.weeklyAvailability;
+    if (wa?.configured && Array.isArray(wa.days) && wa.days.length > 0) {
+      availabilityDeclaredCount += 1;
+      for (const d of wa.days) {
+        if (d.dayOfWeek in availabilityByDay) {
+          availabilityByDay[d.dayOfWeek] += 1;
+        }
+      }
+      if (wa.preferredFrequency && wa.preferredFrequency in availabilityByFrequency) {
+        availabilityByFrequency[wa.preferredFrequency] += 1;
+      }
+    }
+  }
+  // Account for student profiles that don't have a StudentPreference record at all
+  if (trackedWithoutPref > 0) {
+    profileCompletionGaps.incompleteSectors += trackedWithoutPref;
+    profileCompletionGaps.incompleteAvailability += trackedWithoutPref;
+  }
+
+  // NGO weekly schedule stats
+  let customPerDaySchedules = 0;
+  let uniformLegacySchedules = 0;
+  let totalScheduledDaysAcrossProgrammes = 0;
+  let mustAttendAllCount = 0;
+  let allowDaySelectionCount = 0;
+  let acceptFlexibleCount = 0;
+  const programmeScheduleSummaries: Array<{
+    programmeId: string;
+    name: string;
+    sector: string;
+    daysPerWeek: number;
+    status: string;
+    mustAttendAllDays: boolean;
+  }> = [];
+
+  for (const p of programmes as any[]) {
+    const resolved = resolveEffectiveProgrammeSchedule(p);
+    if (resolved.isLegacySchedule) uniformLegacySchedules += 1;
+    else customPerDaySchedules += 1;
+    totalScheduledDaysAcrossProgrammes += resolved.weeklySchedule.length;
+    if (resolved.commitmentPolicy.mustAttendAllDays) mustAttendAllCount += 1;
+    if (resolved.commitmentPolicy.allowDaySelection) allowDaySelectionCount += 1;
+    if (resolved.commitmentPolicy.acceptFlexibleVolunteers) acceptFlexibleCount += 1;
+    if (!searchRe || searchRe.test(String(p.name || '')) || searchRe.test(String(p.sector || ''))) {
+      programmeScheduleSummaries.push({
+        programmeId: String(p._id),
+        name: String(p.name || ''),
+        sector: String(p.sector || ''),
+        daysPerWeek: resolved.weeklySchedule.length,
+        status: String(p.status || ''),
+        mustAttendAllDays: resolved.commitmentPolicy.mustAttendAllDays,
+      });
+    }
+  }
+
+  // Programme match rates & assignment confirmation rates
+  const programmeMatchRates = {
+    full: 0,
+    partial: 0,
+    none: 0,
+    availability_missing: 0,
+    assignmentPendingConfirmation: 0,
+    assignmentAccepted: 0,
+    assignmentDeclined: 0,
+  };
+  for (const app of progApps as any[]) {
+    if (app.status === 'withdrawn') continue;
+    const ms = String(app.scheduleMatchStatus || 'availability_missing');
+    if (ms === 'full') programmeMatchRates.full += 1;
+    else if (ms === 'partial') programmeMatchRates.partial += 1;
+    else if (ms === 'none') programmeMatchRates.none += 1;
+    else if (ms === 'availability_missing') programmeMatchRates.availability_missing += 1;
+    if (app.assignmentStatus === 'pending_confirmation') {
+      programmeMatchRates.assignmentPendingConfirmation += 1;
+    } else if (app.assignmentStatus === 'accepted') {
+      programmeMatchRates.assignmentAccepted += 1;
+    } else if (app.assignmentStatus === 'declined') {
+      programmeMatchRates.assignmentDeclined += 1;
+    }
+  }
+
+  // Programme session attendance & absence trends
+  const programmeAttendanceTrends = {
+    totalSessions: (programmeSessions as any[]).length,
+    completedSessions: 0,
+    cancelledSessions: 0,
+    scheduledSessions: 0,
+    totalAbsencesReported: 0,
+    totalCheckIns: (programmeCheckIns as any[]).length,
+    confirmedCheckIns: 0,
+    verifiedHoursFromCheckIns: 0,
+  };
+  for (const s of programmeSessions as any[]) {
+    if (s.status === 'completed') programmeAttendanceTrends.completedSessions += 1;
+    else if (s.status === 'cancelled') programmeAttendanceTrends.cancelledSessions += 1;
+    else programmeAttendanceTrends.scheduledSessions += 1;
+    if (Array.isArray(s.absences)) {
+      programmeAttendanceTrends.totalAbsencesReported += s.absences.length;
+    }
+  }
+  for (const ci of programmeCheckIns as any[]) {
+    if (ci.status === 'confirmed') {
+      programmeAttendanceTrends.confirmedCheckIns += 1;
+      programmeAttendanceTrends.verifiedHoursFromCheckIns += Number(ci.calculatedHours || 0);
+    }
+  }
+  programmeAttendanceTrends.verifiedHoursFromCheckIns =
+    Math.round(programmeAttendanceTrends.verifiedHoursFromCheckIns * 100) / 100;
+
   res.status(200).json({
     success: true,
     timezone: env.platformTimezone,
@@ -790,6 +958,32 @@ export async function getAdminSmartRecruitmentAnalytics(
       sector,
       count: interestCounts.get(sector) || 0,
     })),
+    sectorInterestsByClassification,
+    profileCompletionGaps,
+    availabilityDistribution: {
+      declaredCount: availabilityDeclaredCount,
+      undeclaredCount: profileCompletionGaps.incompleteAvailability,
+      byDay: WEEKLY_DAY_ORDER.map((day) => ({day, count: availabilityByDay[day] || 0})),
+      byFrequency: VOLUNTEER_FREQUENCIES.map((frequency) => ({
+        frequency,
+        count: availabilityByFrequency[frequency] || 0,
+      })),
+    },
+    ngoWeeklyScheduleStats: {
+      totalProgrammes: programmes.length,
+      customPerDaySchedules,
+      uniformLegacySchedules,
+      averageDaysPerWeek:
+        programmes.length > 0
+          ? Math.round((totalScheduledDaysAcrossProgrammes / programmes.length) * 10) / 10
+          : 0,
+      mustAttendAllCount,
+      allowDaySelectionCount,
+      acceptFlexibleCount,
+      programmes: programmeScheduleSummaries.slice(0, 20),
+    },
+    programmeMatchRates,
+    programmeAttendanceTrends,
     studentsWithInterests,
     studentsWithNoInterests,
     eventSectorDistribution: VOLUNTEERING_SECTORS.map((sector) => ({

@@ -240,6 +240,16 @@ test('Advisory programme matching scores Education beginners positively and neve
     homeCity: 'Hyderabad',
     preferredLocations: ['Gachibowli'],
     preferredDays: ['Saturday'],
+    weeklyAvailability: {
+      configured: true,
+      days: [
+        {dayOfWeek: 'saturday', morning: true, afternoon: true, evening: false},
+        {dayOfWeek: 'sunday', morning: true, afternoon: true, evening: false},
+      ],
+      preferredFrequency: 'twice_a_week',
+      preferredCommitment: 'ongoing_weekly',
+      validityType: 'current',
+    },
     teachingPreferences: {
       subjects: ['English'],
       classGroups: ['Primary classes (1–5)'],

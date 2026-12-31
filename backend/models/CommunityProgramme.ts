@@ -23,6 +23,10 @@ import {
   APPLICANT_CATEGORIES,
   type ApplicantCategory,
 } from '../utils/applicantEligibility.ts';
+import type {
+  ProgrammeCommitmentPolicy,
+  ProgrammeWeeklyScheduleSlot,
+} from '../utils/volunteerAvailability.ts';
 
 export interface IProgrammePermissionDocument {
   _id: mongoose.Types.ObjectId;
@@ -113,7 +117,9 @@ export interface ICommunityProgramme extends Document {
     sessionDurationMinutes: number;
     timezone: string;
     extendedUntil?: Date | null;
+    weeklySchedule?: ProgrammeWeeklyScheduleSlot[];
   };
+  commitmentPolicy?: ProgrammeCommitmentPolicy;
   safeguarding: {
     declarationAccepted: boolean;
     permissionObtained: boolean;
@@ -329,6 +335,40 @@ const communityProgrammeSchema = new Schema<ICommunityProgramme>(
       sessionDurationMinutes: {type: Number, required: true, min: 15, max: 720},
       timezone: {type: String, default: 'Asia/Kolkata', trim: true},
       extendedUntil: {type: Date, default: null},
+      weeklySchedule: {
+        type: [
+          new Schema<ProgrammeWeeklyScheduleSlot>(
+            {
+              dayOfWeek: {type: String, enum: PROGRAMME_DAYS_OF_WEEK, required: true},
+              startTime: {type: String, required: true, trim: true},
+              endTime: {type: String, required: true, trim: true},
+              sessionDurationMinutes: {type: Number, required: true, min: 15, max: 720},
+              volunteersRequired: {type: Number, required: true, min: 1, max: 500},
+            },
+            {_id: false}
+          ),
+        ],
+        default: [],
+      },
+    },
+    commitmentPolicy: {
+      type: new Schema<ProgrammeCommitmentPolicy>(
+        {
+          mustAttendAllDays: {type: Boolean, default: false},
+          allowDaySelection: {type: Boolean, default: true},
+          minWeeklyDays: {type: Number, default: 1, min: 1, max: 7},
+          requiredDaysPerWeek: {type: Number, default: 1, min: 1, max: 7},
+          acceptFlexibleVolunteers: {type: Boolean, default: true},
+        },
+        {_id: false}
+      ),
+      default: () => ({
+        mustAttendAllDays: false,
+        allowDaySelection: true,
+        minWeeklyDays: 1,
+        requiredDaysPerWeek: 1,
+        acceptFlexibleVolunteers: true,
+      }),
     },
     safeguarding: {
       declarationAccepted: {type: Boolean, default: false},

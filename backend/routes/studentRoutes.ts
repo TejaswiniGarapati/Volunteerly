@@ -66,6 +66,7 @@ import {
   getStudentProgrammeScheduleAndAttendance,
   listStudentProgrammes,
   reportSafeguardingIncident,
+  respondToProgrammeAssignment,
   scanStudentProgrammeQr,
   withdrawProgrammeApplication,
 } from '../controllers/programmeController.ts';
@@ -180,6 +181,10 @@ studentRouter.get(
   asyncHandler(getStudentProgrammeScheduleAndAttendance)
 );
 studentRouter.post('/programmes/:programmeId/apply', asyncHandler(applyToProgramme));
+studentRouter.post(
+  '/programmes/applications/:applicationId/assignment-response',
+  asyncHandler(respondToProgrammeAssignment)
+);
 studentRouter.patch(
   '/programme-applications/:applicationId/withdraw',
   asyncHandler(withdrawProgrammeApplication)

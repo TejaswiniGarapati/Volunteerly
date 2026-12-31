@@ -43,6 +43,12 @@ import {
   EMPTY_TEACHING_PREFERENCES,
   TeachingPreferencesFields,
 } from './TeachingPreferencesFields';
+import {WeeklyAvailabilityEditor} from './WeeklyAvailabilityEditor';
+import {
+  EMPTY_WEEKLY_AVAILABILITY,
+  validateWeeklyAvailabilityClient,
+  type WeeklyAvailabilityDto,
+} from '../utils/volunteerAvailability';
 import {type TeachingPreferencesDto} from '../utils/volunteeringSectors';
 import type {VolunteeringSector} from '../utils/volunteeringSectors';
 
@@ -961,6 +967,10 @@ export function InterestManagementSection({
   const [maxTravelDistanceKm, setMaxTravelDistanceKm] = useState('25');
   const [days, setDays] = useState<string[]>([]);
   const [timings, setTimings] = useState<string[]>([]);
+  const [weeklyAvailability, setWeeklyAvailability] = useState<WeeklyAvailabilityDto>({
+    ...EMPTY_WEEKLY_AVAILABILITY,
+    days: [],
+  });
   const [mode, setMode] = useState<VolunteeringMode>('both');
 
   const hydrate = (prefs: StudentPreferencesDto) => {
@@ -995,6 +1005,20 @@ export function InterestManagementSection({
     );
     setDays(prefs.preferredDays || []);
     setTimings(prefs.preferredTimings || []);
+    setWeeklyAvailability(
+      prefs.weeklyAvailability
+        ? {
+            configured: Boolean(prefs.weeklyAvailability.configured),
+            days: prefs.weeklyAvailability.days || [],
+            preferredFrequency: prefs.weeklyAvailability.preferredFrequency || null,
+            preferredCommitment: prefs.weeklyAvailability.preferredCommitment || null,
+            validityType: prefs.weeklyAvailability.validityType || 'current',
+            availableUntilDate: prefs.weeklyAvailability.availableUntilDate || null,
+            routineNote: prefs.weeklyAvailability.routineNote || '',
+            updatedAt: prefs.weeklyAvailability.updatedAt || null,
+          }
+        : {...EMPTY_WEEKLY_AVAILABILITY, days: []}
+    );
     setMode(prefs.volunteeringMode || 'both');
   };
 
@@ -1039,6 +1063,14 @@ export function InterestManagementSection({
         setSaving(false);
         return;
       }
+      if (weeklyAvailability.days.length > 0) {
+        const availErr = validateWeeklyAvailabilityClient(weeklyAvailability, true);
+        if (availErr) {
+          onBanner({type: 'error', text: availErr});
+          setSaving(false);
+          return;
+        }
+      }
       const parsedMaxDist = maxTravelDistanceKm.trim()
         ? Number(maxTravelDistanceKm.trim())
         : null;
@@ -1061,6 +1093,10 @@ export function InterestManagementSection({
           parsedMaxDist !== null && Number.isFinite(parsedMaxDist) ? parsedMaxDist : null,
         preferredDays: days,
         preferredTimings: timings,
+        weeklyAvailability:
+          weeklyAvailability.days.length > 0
+            ? {...weeklyAvailability, configured: true}
+            : weeklyAvailability,
         volunteeringMode: mode,
       });
       hydrate(res.preferences);
@@ -1278,6 +1314,29 @@ export function InterestManagementSection({
             </label>
           </div>
         </fieldset>
+
+        {/* Structured Weekly Volunteering Availability */}
+        <div className="rounded-xl border border-border-subtle bg-canvas/70 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-ink-primary">
+                My Volunteering Availability
+              </h3>
+              <p className="text-xs text-ink-secondary mt-0.5">
+                Required before applying to ongoing weekly programmes. Choose your days, time windows, frequency, and commitment style.
+              </p>
+            </div>
+            {!weeklyAvailability.configured && (
+              <span className="text-[11px] font-medium px-2.5 py-1 rounded-md border border-amber-300 bg-amber-50 text-amber-900">
+                Not declared yet
+              </span>
+            )}
+          </div>
+          <WeeklyAvailabilityEditor
+            value={weeklyAvailability}
+            onChange={setWeeklyAvailability}
+          />
+        </div>
 
         {/* Volunteering Mode */}
         <fieldset className="space-y-2">

@@ -77,6 +77,14 @@ import {
   type ApplicantCategory,
 } from '../utils/applicantEligibility.ts';
 import {computeEducationClassification} from '../utils/graduationClassification.ts';
+import {
+  DAY_DISPLAY_LABELS,
+  getProfileCompletionStatus,
+  normalizeDayOfWeek,
+  resolveEffectiveProgrammeSchedule,
+  validateCommitmentPolicyInput,
+  validateProgrammeWeeklyScheduleInput,
+} from '../utils/volunteerAvailability.ts';
 
 function normalizeStringArray(raw: unknown, maxItems = 25, maxLen = 80): string[] {
   if (Array.isArray(raw)) {
@@ -95,7 +103,10 @@ function normalizeStringArray(raw: unknown, maxItems = 25, maxLen = 80): string[
   return [];
 }
 
-function parseProgrammeScheduleInput(raw: Record<string, unknown>) {
+function parseProgrammeScheduleInput(
+  raw: Record<string, unknown>,
+  defaultVolunteersRequired = 1
+) {
   const startDate = new Date(String(raw.startDate || ''));
   const endDate = new Date(String(raw.endDate || ''));
   if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime())) {
@@ -104,6 +115,35 @@ function parseProgrammeScheduleInput(raw: Record<string, unknown>) {
   if (endDate.getTime() < startDate.getTime()) {
     return {ok: false as const, error: 'Programme endDate must be on or after startDate.'};
   }
+  const timezone = normalizeEventTimezone(String(raw.timezone || DEFAULT_EVENT_TIMEZONE));
+
+  // New per-day weeklySchedule mode (supports different times & volunteer counts per day)
+  if (Array.isArray(raw.weeklySchedule) && raw.weeklySchedule.length > 0) {
+    const wsCheck = validateProgrammeWeeklyScheduleInput(
+      raw.weeklySchedule,
+      defaultVolunteersRequired
+    );
+    if (!wsCheck.ok) {
+      return {ok: false as const, error: wsCheck.error};
+    }
+    const first = wsCheck.value[0];
+    return {
+      ok: true as const,
+      schedule: {
+        startDate,
+        endDate,
+        recurringDays: wsCheck.value.map((s) => s.dayOfWeek),
+        startTime: first.startTime,
+        endTime: first.endTime,
+        sessionDurationMinutes: first.sessionDurationMinutes,
+        timezone,
+        extendedUntil: null,
+        weeklySchedule: wsCheck.value,
+      },
+    };
+  }
+
+  // Legacy uniform schedule mode (synthesizes per-day weeklySchedule cleanly)
   const rawDays = Array.isArray(raw.recurringDays)
     ? raw.recurringDays
     : typeof raw.recurringDays === 'string'
@@ -136,7 +176,6 @@ function parseProgrammeScheduleInput(raw: Record<string, unknown>) {
       error: 'Session duration must be between 15 minutes and 12 hours, with endTime after startTime.',
     };
   }
-  const timezone = normalizeEventTimezone(String(raw.timezone || DEFAULT_EVENT_TIMEZONE));
   return {
     ok: true as const,
     schedule: {
@@ -148,6 +187,13 @@ function parseProgrammeScheduleInput(raw: Record<string, unknown>) {
       sessionDurationMinutes: durationMinutes,
       timezone,
       extendedUntil: null,
+      weeklySchedule: recurringDays.map((day) => ({
+        dayOfWeek: day,
+        startTime,
+        endTime,
+        sessionDurationMinutes: durationMinutes,
+        volunteersRequired: Math.max(1, defaultVolunteersRequired),
+      })),
     },
   };
 }
@@ -374,6 +420,22 @@ export async function createNgoProgramme(req: AuthenticatedRequest, res: Respons
       eligibilityRequirements: optionalPlainString(reqObj.eligibilityRequirements).slice(0, 800),
     },
     schedule: scheduleCheck.schedule,
+    commitmentPolicy: (() => {
+      const cpCheck = validateCommitmentPolicyInput(
+        body.commitmentPolicy,
+        scheduleCheck.schedule.weeklySchedule?.length ||
+          scheduleCheck.schedule.recurringDays.length
+      );
+      return cpCheck.ok
+        ? cpCheck.value
+        : {
+            mustAttendAllDays: false,
+            allowDaySelection: true,
+            minWeeklyDays: 1,
+            requiredDaysPerWeek: 1,
+            acceptFlexibleVolunteers: true,
+          };
+    })(),
     safeguarding: {
       ...decl,
       declarationAccepted: allAccepted,
@@ -590,6 +652,31 @@ export async function updateNgoProgramme(req: AuthenticatedRequest, res: Respons
     });
   }
 
+  if (body.schedule && typeof body.schedule === 'object') {
+    const schedObj = body.schedule as Record<string, unknown>;
+    const existingVol = prog.requirements?.volunteersRequired || 1;
+    const schedCheck = parseProgrammeScheduleInput(schedObj, existingVol);
+    if (!schedCheck.ok) {
+      res.status(400).json({success: false, code: 'INVALID_SCHEDULE', error: schedCheck.error});
+      return;
+    }
+    prog.schedule = {
+      ...schedCheck.schedule,
+      extendedUntil: prog.schedule?.extendedUntil || null,
+    };
+  }
+
+  if (body.commitmentPolicy && typeof body.commitmentPolicy === 'object') {
+    const dayCount =
+      prog.schedule?.weeklySchedule?.length || prog.schedule?.recurringDays?.length || 1;
+    const cpCheck = validateCommitmentPolicyInput(body.commitmentPolicy, dayCount);
+    if (!cpCheck.ok) {
+      res.status(400).json({success: false, error: cpCheck.error});
+      return;
+    }
+    prog.commitmentPolicy = cpCheck.value;
+  }
+
   if (body.extendedUntil) {
     const ext = new Date(String(body.extendedUntil));
     if (!Number.isNaN(ext.getTime()) && ext.getTime() > new Date(prog.schedule.endDate).getTime()) {
@@ -803,15 +890,80 @@ export async function decideProgrammeApplication(
   }
 
   const prevStatus = app.status;
+  const resolvedSched = resolveEffectiveProgrammeSchedule(prog);
+  const validProgDays = new Set(resolvedSched.weeklySchedule.map((s) => s.dayOfWeek));
+  const now = new Date();
+
   app.status = decision;
   app.decisionNote = optionalPlainString(req.body?.decisionNote).slice(0, 600);
   if (decision === 'approved') {
     app.assignedResponsibilities = optionalPlainString(
       req.body?.assignedResponsibilities || prog.requirements.responsibilities
     ).slice(0, 1000);
+
+    // Day-specific assignment (supports Volunteer A on Mon/Wed & Volunteer B on Fri)
+    const rawAssignedDays = Array.isArray(req.body?.assignedDays)
+      ? req.body.assignedDays
+      : app.requestedDays && app.requestedDays.length > 0
+        ? app.requestedDays
+        : resolvedSched.weeklySchedule.map((s) => s.dayOfWeek);
+    const assignedDays: ProgrammeDayOfWeek[] = [];
+    for (const d of rawAssignedDays) {
+      const norm = normalizeDayOfWeek(d);
+      if (norm && validProgDays.has(norm) && !assignedDays.includes(norm)) {
+        assignedDays.push(norm);
+      }
+    }
+    if (assignedDays.length === 0) {
+      res.status(400).json({
+        success: false,
+        code: 'INVALID_ASSIGNED_DAYS',
+        error: 'Please assign at least one valid programme session day.',
+      });
+      return;
+    }
+
+    app.assignedDays = assignedDays;
+    app.assignmentNote = optionalPlainString(req.body?.assignmentNote).slice(0, 600);
+    app.expectedAttendanceFrequency = optionalPlainString(
+      req.body?.expectedAttendanceFrequency ||
+        `${assignedDays.length} day(s) per week`
+    ).slice(0, 120);
+    // Volunteer MUST explicitly confirm acceptance before being marked fully assigned to sessions
+    app.assignmentStatus = 'pending_confirmation';
+    app.assignedAt = now;
+    app.assignmentRespondedAt = null;
+    app.assignmentDeclineReason = '';
+    app.assignmentHistory = [
+      ...(app.assignmentHistory || []),
+      {
+        action: (prevStatus === 'approved' ? 'reassigned' : 'days_assigned') as
+          | 'reassigned'
+          | 'days_assigned',
+        assignedDays,
+        actorUserId: user._id,
+        actorRole: 'ngo' as const,
+        note: app.assignmentNote || 'NGO assigned weekly schedule days awaiting volunteer confirmation.',
+        createdAt: now,
+      },
+    ].slice(-30);
+  } else {
+    app.assignmentStatus = 'none';
+    app.assignedDays = [];
+    app.assignmentHistory = [
+      ...(app.assignmentHistory || []),
+      {
+        action: 'rejected' as const,
+        assignedDays: [],
+        actorUserId: user._id,
+        actorRole: 'ngo' as const,
+        note: app.decisionNote || 'Application rejected.',
+        createdAt: now,
+      },
+    ].slice(-30);
   }
   app.decidedByUserId = user._id;
-  app.decidedAt = new Date();
+  app.decidedAt = now;
   await app.save();
 
   const approvedCount = await ProgrammeApplication.countDocuments({
@@ -821,11 +973,17 @@ export async function decideProgrammeApplication(
   prog.approvedVolunteerCount = approvedCount;
   await prog.save();
 
-  if (decision === 'approved' && prevStatus !== 'approved') {
-    await syncVolunteerOnFutureSessions(prog._id, app.studentUserId, 'add');
-  } else if (decision === 'rejected' && prevStatus === 'approved') {
+  if (decision === 'rejected' && prevStatus === 'approved') {
+    await syncVolunteerOnFutureSessions(prog._id, app.studentUserId, 'remove');
+  } else if (decision === 'approved' && prevStatus === 'approved') {
+    // Re-assignment invalidates prior session attachment until volunteer re-confirms
     await syncVolunteerOnFutureSessions(prog._id, app.studentUserId, 'remove');
   }
+
+  const assignedDayTimes = resolvedSched.weeklySchedule
+    .filter((s) => app.assignedDays.includes(s.dayOfWeek))
+    .map((s) => `${DAY_DISPLAY_LABELS[s.dayOfWeek]} ${s.startTime}–${s.endTime}`)
+    .join(', ');
 
   await enqueueNotification({
     recipientUserId: app.studentUserId,
@@ -834,19 +992,26 @@ export async function decideProgrammeApplication(
     priority: 'important',
     title:
       decision === 'approved'
-        ? `Selected for Programme: ${prog.name}`
+        ? `Confirm Volunteer Assignment: ${prog.name}`
         : `Programme Application Update: ${prog.name}`,
     message:
       decision === 'approved'
-        ? `You have been selected as a volunteer for ${prog.name}. Responsibilities: ${app.assignedResponsibilities || 'As assigned by the NGO.'}`
+        ? `You have been approved and assigned to ${prog.name}! Assigned schedule: ${assignedDayTimes}. Expected frequency: ${app.expectedAttendanceFrequency}. Responsibilities: ${app.assignedResponsibilities || 'As assigned by the NGO.'} Coordinator: ${prog.coordinatorName || 'NGO Coordinator'}${prog.coordinatorContact ? ` (${prog.coordinatorContact})` : ''}. Please log in and accept or decline this assignment to confirm your participation.`
         : `Thank you for applying to ${prog.name}. Your application was not selected this time.${app.decisionNote ? ` Note: ${app.decisionNote}` : ''}`,
     relatedEntityId: String(prog._id),
     deepLink: `/student?section=programmes&programmeId=${String(prog._id)}`,
-    dedupeKey: `prog-decision:${String(app._id)}:${decision}`,
+    dedupeKey: `prog-decision:${String(app._id)}:${decision}:${now.getTime()}`,
     email: {
-      subject: `[Volunteerly] Programme Application ${decision === 'approved' ? 'Approved' : 'Update'}: ${prog.name}`,
-      html: `<p>${escapeHtml(decision === 'approved' ? `You have been selected for ${prog.name}.` : `Update regarding your application to ${prog.name}.`)}</p>`,
-      text: decision === 'approved' ? `You have been selected for ${prog.name}.` : `Update regarding your application to ${prog.name}.`,
+      subject: `[Volunteerly] ${decision === 'approved' ? 'Confirm Volunteer Assignment' : 'Programme Application Update'}: ${prog.name}`,
+      html: `<p>${escapeHtml(
+        decision === 'approved'
+          ? `You have been assigned to ${prog.name}. Schedule: ${assignedDayTimes}. Frequency: ${app.expectedAttendanceFrequency}. Coordinator: ${prog.coordinatorName || 'NGO Coordinator'}. Please accept or decline in your Volunteerly dashboard.`
+          : `Update regarding your application to ${prog.name}.`
+      )}</p>`,
+      text:
+        decision === 'approved'
+          ? `You have been assigned to ${prog.name}. Schedule: ${assignedDayTimes}. Please confirm (accept/decline) in Volunteerly.`
+          : `Update regarding your application to ${prog.name}.`,
       bypassDigest: true,
     },
   }).catch(() => undefined);
@@ -854,12 +1019,151 @@ export async function decideProgrammeApplication(
   await AuditLog.create({
     actorUserId: user._id,
     actorRole: 'ngo',
-    action: decision === 'approved' ? 'PROGRAMME_APPLICATION_APPROVED' : 'PROGRAMME_APPLICATION_REJECTED',
+    action:
+      decision === 'approved'
+        ? 'PROGRAMME_APPLICATION_APPROVED_AWAITING_CONFIRMATION'
+        : 'PROGRAMME_APPLICATION_REJECTED',
     targetUserId: app.studentUserId,
-    details: {programmeId: String(prog._id), applicationId: String(app._id)},
+    details: {
+      programmeId: String(prog._id),
+      applicationId: String(app._id),
+      assignedDays: app.assignedDays,
+      assignmentStatus: app.assignmentStatus,
+    },
   }).catch(() => undefined);
 
   res.status(200).json({success: true, application: app});
+}
+
+export async function respondToProgrammeAssignment(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const user = req.authUser!;
+  const {applicationId} = req.params;
+  if (!mongoose.isValidObjectId(applicationId)) {
+    res.status(400).json({success: false, error: 'Invalid application ID.'});
+    return;
+  }
+  const decision = String(req.body?.decision || '').toLowerCase();
+  if (decision !== 'accept' && decision !== 'decline') {
+    res.status(400).json({
+      success: false,
+      error: 'Decision must be "accept" or "decline".',
+    });
+    return;
+  }
+
+  const app = await ProgrammeApplication.findOne({
+    _id: applicationId,
+    studentUserId: user._id,
+  });
+  if (!app) {
+    res.status(404).json({success: false, error: 'Application not found.'});
+    return;
+  }
+  if (app.status !== 'approved' || app.assignmentStatus !== 'pending_confirmation') {
+    res.status(400).json({
+      success: false,
+      error: 'There is no pending volunteer assignment awaiting your confirmation.',
+    });
+    return;
+  }
+  const prog = await CommunityProgramme.findById(app.programmeId).lean();
+  if (!prog) {
+    res.status(404).json({success: false, error: 'Programme not found.'});
+    return;
+  }
+
+  const now = new Date();
+  const reason = optionalPlainString(req.body?.reason).slice(0, 500);
+  if (decision === 'accept') {
+    app.assignmentStatus = 'accepted';
+    app.assignmentRespondedAt = now;
+    app.assignmentDeclineReason = '';
+    app.assignmentHistory = [
+      ...(app.assignmentHistory || []),
+      {
+        action: 'accepted' as const,
+        assignedDays: app.assignedDays || [],
+        actorUserId: user._id,
+        actorRole: 'student' as const,
+        note: 'Volunteer confirmed and accepted weekly schedule assignment.',
+        createdAt: now,
+      },
+    ].slice(-30);
+    await app.save();
+
+    // Only attach volunteer to future sessions for their assignedDays AFTER acceptance!
+    await syncVolunteerOnFutureSessions(prog._id, user._id, 'add', {
+      now,
+      assignedDays: app.assignedDays || [],
+    });
+  } else {
+    app.assignmentStatus = 'declined';
+    app.assignmentRespondedAt = now;
+    app.assignmentDeclineReason = reason;
+    app.assignmentHistory = [
+      ...(app.assignmentHistory || []),
+      {
+        action: 'declined' as const,
+        assignedDays: app.assignedDays || [],
+        actorUserId: user._id,
+        actorRole: 'student' as const,
+        note: reason || 'Volunteer declined assigned schedule.',
+        createdAt: now,
+      },
+    ].slice(-30);
+    await app.save();
+
+    await syncVolunteerOnFutureSessions(prog._id, user._id, 'remove', now);
+  }
+
+  const dayStr = (app.assignedDays || [])
+    .map((d) => DAY_DISPLAY_LABELS[d] || d)
+    .join(', ');
+
+  await enqueueNotification({
+    recipientUserId: prog.ngoUserId,
+    type: 'event_update',
+    category: 'transactional',
+    priority: 'important',
+    title:
+      decision === 'accept'
+        ? `Volunteer Confirmed Assignment: ${prog.name}`
+        : `Volunteer Declined Assignment: ${prog.name}`,
+    message:
+      decision === 'accept'
+        ? `Volunteer ${user.uniquePlatformId || ''} confirmed their schedule (${dayStr}) for ${prog.name}.`
+        : `Volunteer ${user.uniquePlatformId || ''} declined the proposed schedule (${dayStr}) for ${prog.name}.${reason ? ` Reason: ${reason}` : ''}`,
+    relatedEntityId: String(prog._id),
+    deepLink: `/ngo?section=programmes&programmeId=${String(prog._id)}`,
+    dedupeKey: `prog-assign-resp:${String(app._id)}:${decision}:${now.getTime()}`,
+  }).catch(() => undefined);
+
+  await AuditLog.create({
+    actorUserId: user._id,
+    actorRole: 'student',
+    action:
+      decision === 'accept'
+        ? 'PROGRAMME_ASSIGNMENT_ACCEPTED'
+        : 'PROGRAMME_ASSIGNMENT_DECLINED',
+    details: {
+      programmeId: String(prog._id),
+      applicationId: String(app._id),
+      assignedDays: app.assignedDays,
+      reason,
+    },
+  }).catch(() => undefined);
+
+  res.status(200).json({
+    success: true,
+    message:
+      decision === 'accept'
+        ? `Assignment confirmed for ${dayStr}. Your upcoming sessions are now on your schedule.`
+        : 'Assignment declined. The NGO has been notified.',
+    application: app,
+  });
 }
 
 export async function updateNgoProgrammeSession(
@@ -930,6 +1234,20 @@ export async function updateNgoProgrammeSession(
       res.status(400).json({success: false, error: 'New end time must be after start time.'});
       return;
     }
+    session.scheduleChangeHistory = [
+      ...(session.scheduleChangeHistory || []),
+      {
+        previousDateKey: session.sessionDateKey,
+        previousStartTime: session.startTime,
+        previousEndTime: session.endTime,
+        newDateKey,
+        newStartTime,
+        newEndTime,
+        reason,
+        changedAt: new Date(),
+        changedByUserId: user._id,
+      },
+    ].slice(-20);
     session.rescheduledFrom = {
       sessionDateKey: session.sessionDateKey,
       startTime: session.startTime,
@@ -1223,9 +1541,12 @@ export async function listStudentProgrammes(req: AuthenticatedRequest, res: Resp
   const ngoMap = new Map(ngoProfiles.map((n) => [String(n.userId), n]));
   const appMap = new Map(myApps.map((a) => [String(a.programmeId), a]));
 
+  const profileCompletion = getProfileCompletionStatus(pref);
   const ranked = programmes
     .map((prog) => {
-      const match = computeProgrammeMatchScore(prog, pref, profile?.skills || []);
+      const match = computeProgrammeMatchScore(prog, pref, profile?.skills || [], {
+        viewerClassification,
+      });
       const ngo = ngoMap.get(String(prog.ngoUserId));
       const myApp = appMap.get(String(prog._id));
       const resolvedCat = resolveEffectiveApplicantCategory(prog);
@@ -1241,11 +1562,22 @@ export async function listStudentProgrammes(req: AuthenticatedRequest, res: Resp
         }),
         matchScore: match.score,
         matchReasons: match.breakdown.reasons,
+        scheduleMatchStatus: match.scheduleMatchStatus,
+        matchingDays: match.breakdown.matchingDays,
+        missingDays: match.breakdown.missingDays,
+        meetsCommitment: match.breakdown.meetsCommitment,
         myEligibility,
         myApplication: myApp
           ? {
               _id: String(myApp._id),
               status: myApp.status,
+              requestedDays: myApp.requestedDays || [],
+              assignedDays: myApp.assignedDays || [],
+              scheduleMatchStatus: myApp.scheduleMatchStatus || match.scheduleMatchStatus,
+              assignmentStatus: myApp.assignmentStatus || 'none',
+              assignmentNote: myApp.assignmentNote || '',
+              expectedAttendanceFrequency: myApp.expectedAttendanceFrequency || '',
+              assignmentDeclineReason: myApp.assignmentDeclineReason || '',
               assignedResponsibilities: myApp.assignedResponsibilities || '',
               totalVerifiedHours: myApp.totalVerifiedHours || 0,
               sessionsAttendedCount: myApp.sessionsAttendedCount || 0,
@@ -1260,8 +1592,10 @@ export async function listStudentProgrammes(req: AuthenticatedRequest, res: Resp
     success: true,
     programmes: ranked,
     viewerClassification,
-    missingSectorSelection:
-      !pref || !Array.isArray(pref.interestedSectors) || pref.interestedSectors.length === 0,
+    missingSectorSelection: profileCompletion.missingSectorSelection,
+    missingTeachingPreferences: profileCompletion.missingTeachingPreferences,
+    missingAvailability: profileCompletion.missingAvailability,
+    profileCompletion,
   });
 }
 
@@ -1338,6 +1672,37 @@ export async function applyToProgramme(req: AuthenticatedRequest, res: Response)
     return;
   }
 
+  // Require completed sectors (+ teaching prefs if Education) AND declared weekly availability for recurring programmes
+  const completion = getProfileCompletionStatus(pref);
+  if (completion.missingSectorSelection) {
+    res.status(403).json({
+      success: false,
+      code: 'SECTOR_COMPLETION_REQUIRED',
+      profileCompletion: completion,
+      error: 'Please select 1 to 4 volunteering sectors in your profile before applying.',
+    });
+    return;
+  }
+  if (completion.missingTeachingPreferences) {
+    res.status(403).json({
+      success: false,
+      code: 'TEACHING_PREFERENCES_REQUIRED',
+      profileCompletion: completion,
+      error: 'Please complete your Education teaching preferences before applying.',
+    });
+    return;
+  }
+  if (completion.missingAvailability) {
+    res.status(403).json({
+      success: false,
+      code: 'AVAILABILITY_REQUIRED',
+      profileCompletion: completion,
+      error:
+        'Please declare your weekly volunteering availability before applying to a recurring programme.',
+    });
+    return;
+  }
+
   if (existing && existing.status !== 'withdrawn') {
     res.status(409).json({
       success: false,
@@ -1346,7 +1711,53 @@ export async function applyToProgramme(req: AuthenticatedRequest, res: Response)
     return;
   }
 
-  const match = computeProgrammeMatchScore(prog, pref, profile?.skills || []);
+  const resolvedSched = resolveEffectiveProgrammeSchedule(prog);
+  const validProgDays = new Set(resolvedSched.weeklySchedule.map((s) => s.dayOfWeek));
+  const rawReqDays = Array.isArray(req.body?.requestedDays) ? req.body.requestedDays : [];
+  const requestedDays: ProgrammeDayOfWeek[] = [];
+  for (const d of rawReqDays) {
+    const norm = normalizeDayOfWeek(d);
+    if (norm && validProgDays.has(norm) && !requestedDays.includes(norm)) {
+      requestedDays.push(norm);
+    }
+  }
+
+  const match = computeProgrammeMatchScore(prog, pref, profile?.skills || [], {
+    viewerClassification: serverClassification,
+  });
+
+  // Respect programme commitment policy for requestedDays when provided
+  if (resolvedSched.commitmentPolicy.mustAttendAllDays) {
+    if (
+      requestedDays.length > 0 &&
+      requestedDays.length < resolvedSched.weeklySchedule.length
+    ) {
+      res.status(400).json({
+        success: false,
+        code: 'COMMITMENT_POLICY_ALL_DAYS_REQUIRED',
+        error: 'This programme requires volunteers to commit to all scheduled weekly days.',
+      });
+      return;
+    }
+  } else if (
+    requestedDays.length > 0 &&
+    requestedDays.length < resolvedSched.commitmentPolicy.minWeeklyDays
+  ) {
+    res.status(400).json({
+      success: false,
+      code: 'COMMITMENT_POLICY_MIN_DAYS_REQUIRED',
+      error: `Please select at least ${resolvedSched.commitmentPolicy.minWeeklyDays} day(s) per week to apply for this programme.`,
+    });
+    return;
+  }
+
+  const finalRequestedDays =
+    requestedDays.length > 0
+      ? requestedDays
+      : match.breakdown.matchingDays.length > 0
+        ? match.breakdown.matchingDays
+        : resolvedSched.weeklySchedule.map((s) => s.dayOfWeek);
+
   const motivationNote = optionalPlainString(req.body?.motivationNote).slice(0, 1000);
   const availabilityNote = optionalPlainString(req.body?.availabilityNote).slice(0, 400);
 
@@ -1355,6 +1766,10 @@ export async function applyToProgramme(req: AuthenticatedRequest, res: Response)
     existing.status = 'pending';
     existing.motivationNote = motivationNote;
     existing.availabilityNote = availabilityNote;
+    existing.requestedDays = finalRequestedDays;
+    existing.assignedDays = [];
+    existing.scheduleMatchStatus = match.scheduleMatchStatus;
+    existing.assignmentStatus = 'none';
     existing.matchScore = match.score;
     existing.matchBreakdown = match.breakdown;
     existing.withdrawnAt = null;
@@ -1370,6 +1785,10 @@ export async function applyToProgramme(req: AuthenticatedRequest, res: Response)
       status: 'pending',
       motivationNote,
       availabilityNote,
+      requestedDays: finalRequestedDays,
+      assignedDays: [],
+      scheduleMatchStatus: match.scheduleMatchStatus,
+      assignmentStatus: 'none',
       matchScore: match.score,
       matchBreakdown: match.breakdown,
     });

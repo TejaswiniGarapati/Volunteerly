@@ -66,6 +66,8 @@ import {
   TaskProofStatusBadge,
 } from './TaskProofComponents';
 import {StudentProgrammesPanel} from './StudentProgrammesPanel';
+import {ProfileCompletionModal} from './ProfileCompletionModal';
+import type {ProfileCompletionDto} from '../utils/volunteerAvailability';
 import {
   acceptStudentWaitlistOfferApi,
   cancelStudentRegistrationApi,
@@ -75,6 +77,7 @@ import {
   fetchStudentAttendanceApi,
   fetchStudentCreditsApi,
   fetchStudentEventCalendarLinksApi,
+  fetchStudentPreferencesApi,
   fetchStudentProfileApi,
   fetchStudentRegistrationsApi,
   fetchStudentTasksApi,
@@ -244,6 +247,9 @@ export function StudentPortal({
   const [stats, setStats] = useState<StudentDashboardStatsDto | null>(null);
   const [profileLoading, setProfileLoading] = useState(true);
   const [profileError, setProfileError] = useState<string | null>(null);
+  const [profileCompletion, setProfileCompletion] = useState<ProfileCompletionDto | null>(null);
+  const [completionModalOpen, setCompletionModalOpen] = useState(false);
+  const [completionPromptedOnce, setCompletionPromptedOnce] = useState(false);
 
   // Profile Edit state
   const [editPhone, setEditPhone] = useState('');
@@ -437,11 +443,41 @@ export function StudentPortal({
     }
   }, [token, creditsPage]);
 
+  const loadProfileCompletion = useCallback(async () => {
+    try {
+      const res = await fetchStudentPreferencesApi(token);
+      const pc = res.profileCompletion || {
+        missingSectorSelection: Boolean(res.missingSectorSelection),
+        missingTeachingPreferences: Boolean(res.missingTeachingPreferences),
+        missingAvailability: Boolean(res.missingAvailability),
+        isComplete:
+          !res.missingSectorSelection &&
+          !res.missingTeachingPreferences &&
+          !res.missingAvailability,
+        canApplyToEvents:
+          !res.missingSectorSelection && !res.missingTeachingPreferences,
+        canApplyToRecurringProgrammes:
+          !res.missingSectorSelection &&
+          !res.missingTeachingPreferences &&
+          !res.missingAvailability,
+        missingReasons: [],
+      };
+      setProfileCompletion(pc);
+      if (!pc.isComplete && !completionPromptedOnce) {
+        setCompletionModalOpen(true);
+        setCompletionPromptedOnce(true);
+      }
+    } catch {
+      // Non-blocking: do not break account/profile loading if preferences check transiently fails
+    }
+  }, [token, completionPromptedOnce]);
+
   useEffect(() => {
     if (user?.role === 'student') {
       void loadProfileSummary();
+      void loadProfileCompletion();
     }
-  }, [user?.role, loadProfileSummary]);
+  }, [user?.role, loadProfileSummary, loadProfileCompletion]);
 
   useEffect(() => {
     if (user?.role !== 'student') return;
@@ -867,6 +903,42 @@ export function StudentPortal({
             refreshKey={complianceRefreshKey}
             onOpenCompletePage={() => setSection('compliance')}
           />
+        )}
+
+        {profileCompletion && !profileCompletion.isComplete && (
+          <div
+            role="alert"
+            className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <div className="space-y-0.5">
+              <p className="text-xs font-semibold text-amber-950 uppercase tracking-wide">
+                Action Required: Complete Your Volunteering Interests &amp; Availability
+              </p>
+              <p className="text-xs text-amber-900">
+                {profileCompletion.missingSectorSelection
+                  ? 'Select 1 to 4 volunteering sectors to receive matched opportunities and apply to events or programmes.'
+                  : profileCompletion.missingTeachingPreferences
+                    ? 'Complete your Education teaching preferences (subjects, class groups, experience, and languages) to finish setup.'
+                    : 'Declare your weekly volunteering availability before applying to ongoing programmes.'}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setCompletionModalOpen(true)}
+                className="px-3.5 py-2 rounded-lg bg-amber-700 text-white text-xs font-semibold hover:bg-amber-800 cursor-pointer whitespace-nowrap"
+              >
+                Complete Now
+              </button>
+              <button
+                type="button"
+                onClick={() => setSection('interests')}
+                className="px-3 py-2 rounded-lg border border-amber-400 text-amber-950 text-xs font-medium hover:bg-amber-100 cursor-pointer whitespace-nowrap"
+              >
+                Open Preferences
+              </button>
+            </div>
+          </div>
         )}
 
         {section === 'compliance' && (
@@ -2977,6 +3049,28 @@ export function StudentPortal({
           onSubmitted={(text) => setBanner({type: 'success', text})}
         />
       )}
+
+      <ProfileCompletionModal
+        token={token}
+        isOpen={completionModalOpen}
+        initialCompletion={profileCompletion}
+        educationClassificationLabel={
+          profile?.educationClassification
+            ? getEducationClassificationMeta(profile.educationClassification).label
+            : null
+        }
+        onClose={() => setCompletionModalOpen(false)}
+        onCompleted={(nextCompletion) => {
+          setProfileCompletion(nextCompletion);
+          setCompletionModalOpen(false);
+          setBanner({
+            type: 'success',
+            text: 'Your volunteering interests and weekly availability have been saved! Recommendations are updated.',
+          });
+          void loadProfileSummary();
+          if (section === 'discover') void loadDiscoverEvents();
+        }}
+      />
     </div>
   );
 }

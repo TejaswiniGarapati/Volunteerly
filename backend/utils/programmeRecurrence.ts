@@ -21,9 +21,17 @@ export interface GeneratedSessionSlot {
   startTime: string; // HH:MM
   endTime: string; // HH:MM
   durationMinutes: number;
+  volunteersRequired?: number;
   startAt: Date;
   endAt: Date;
   timezone: string;
+}
+
+export interface WeeklyScheduleSlotInput {
+  dayOfWeek: ProgrammeDayOfWeek;
+  startTime: string;
+  endTime: string;
+  volunteersRequired?: number;
 }
 
 function addDaysToDateKey(dateKey: string, deltaDays: number): string {
@@ -43,34 +51,74 @@ function getWeekdayOfDateKey(dateKey: string): ProgrammeDayOfWeek {
 
 /**
  * Generates timezone- and DST-accurate recurring session slots within a bounded rolling window.
+ * Supports per-day weeklySchedule (different times & volunteer counts per day) as well as legacy uniform schedules.
  * Never generates unbounded future records.
  */
 export function generateRecurringSessionSlots(params: {
   startDate: Date | string;
   endDate: Date | string;
-  recurringDays: ProgrammeDayOfWeek[];
-  startTime: string;
-  endTime: string;
+  recurringDays?: ProgrammeDayOfWeek[];
+  startTime?: string;
+  endTime?: string;
+  weeklySchedule?: WeeklyScheduleSlotInput[];
   timezone?: string | null;
   windowStart?: Date;
   windowDays?: number;
   maxSessions?: number;
 }): GeneratedSessionSlot[] {
   const tz = normalizeEventTimezone(params.timezone || DEFAULT_EVENT_TIMEZONE);
-  const startMin = parseTimeToMinutes(params.startTime);
-  const endMin = parseTimeToMinutes(params.endTime);
-  if (startMin < 0 || endMin < 0 || endMin <= startMin) {
-    return [];
+
+  const dayScheduleMap = new Map<
+    ProgrammeDayOfWeek,
+    {
+      startTime: string;
+      endTime: string;
+      startHour: number;
+      startMinute: number;
+      endHour: number;
+      endMinute: number;
+      durationMinutes: number;
+      volunteersRequired?: number;
+    }
+  >();
+
+  if (Array.isArray(params.weeklySchedule) && params.weeklySchedule.length > 0) {
+    for (const entry of params.weeklySchedule) {
+      const startMin = parseTimeToMinutes(entry.startTime);
+      const endMin = parseTimeToMinutes(entry.endTime);
+      if (startMin < 0 || endMin < 0 || endMin <= startMin) continue;
+      dayScheduleMap.set(entry.dayOfWeek, {
+        startTime: entry.startTime.trim(),
+        endTime: entry.endTime.trim(),
+        startHour: Math.floor(startMin / 60),
+        startMinute: startMin % 60,
+        endHour: Math.floor(endMin / 60),
+        endMinute: endMin % 60,
+        durationMinutes: endMin - startMin,
+        volunteersRequired: entry.volunteersRequired,
+      });
+    }
+  } else if (params.startTime && params.endTime && Array.isArray(params.recurringDays)) {
+    const startMin = parseTimeToMinutes(params.startTime);
+    const endMin = parseTimeToMinutes(params.endTime);
+    if (startMin < 0 || endMin < 0 || endMin <= startMin) {
+      return [];
+    }
+    for (const rawDay of params.recurringDays) {
+      const day = rawDay.toLowerCase() as ProgrammeDayOfWeek;
+      dayScheduleMap.set(day, {
+        startTime: params.startTime.trim(),
+        endTime: params.endTime.trim(),
+        startHour: Math.floor(startMin / 60),
+        startMinute: startMin % 60,
+        endHour: Math.floor(endMin / 60),
+        endMinute: endMin % 60,
+        durationMinutes: endMin - startMin,
+      });
+    }
   }
 
-  const startHour = Math.floor(startMin / 60);
-  const startMinute = startMin % 60;
-  const endHour = Math.floor(endMin / 60);
-  const endMinute = endMin % 60;
-  const durationMinutes = endMin - startMin;
-
-  const allowedDays = new Set(params.recurringDays.map((d) => d.toLowerCase()));
-  if (allowedDays.size === 0) return [];
+  if (dayScheduleMap.size === 0) return [];
 
   const progStartKey = formatLocalDateKey(new Date(params.startDate), tz);
   const progEndKey = formatLocalDateKey(new Date(params.endDate), tz);
@@ -104,20 +152,35 @@ export function generateRecurringSessionSlots(params: {
   while (cursor <= effectiveEndKey && slots.length < maxSessions && guard <= MAX_SESSION_GENERATION_WINDOW_DAYS + 2) {
     guard += 1;
     const dayOfWeek = getWeekdayOfDateKey(cursor);
-    if (allowedDays.has(dayOfWeek)) {
-      const startAt = resolveLocalDateTimeInTimezone(cursor, startHour, startMinute, 0, 0, tz);
-      const endAt = resolveLocalDateTimeInTimezone(cursor, endHour, endMinute, 0, 0, tz);
-      // Use actual elapsed duration clamped safely if DST shifts wall-clock span
+    const dayCfg = dayScheduleMap.get(dayOfWeek);
+    if (dayCfg) {
+      const startAt = resolveLocalDateTimeInTimezone(
+        cursor,
+        dayCfg.startHour,
+        dayCfg.startMinute,
+        0,
+        0,
+        tz
+      );
+      const endAt = resolveLocalDateTimeInTimezone(
+        cursor,
+        dayCfg.endHour,
+        dayCfg.endMinute,
+        0,
+        0,
+        tz
+      );
       const actualMinutes = Math.max(
         15,
-        Math.round((endAt.getTime() - startAt.getTime()) / 60_000) || durationMinutes
+        Math.round((endAt.getTime() - startAt.getTime()) / 60_000) || dayCfg.durationMinutes
       );
       slots.push({
         sessionDateKey: cursor,
         dayOfWeek,
-        startTime: params.startTime.trim(),
-        endTime: params.endTime.trim(),
+        startTime: dayCfg.startTime,
+        endTime: dayCfg.endTime,
         durationMinutes: actualMinutes,
+        volunteersRequired: dayCfg.volunteersRequired,
         startAt,
         endAt,
         timezone: tz,

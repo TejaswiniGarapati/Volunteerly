@@ -27,6 +27,13 @@ import {
   type TeachingSubject,
   type VolunteeringSector,
 } from '../utils/volunteeringSectors.ts';
+import {
+  AVAILABILITY_VALIDITY_TYPES,
+  PROGRAMME_DAYS_OF_WEEK,
+  VOLUNTEER_COMMITMENTS,
+  VOLUNTEER_FREQUENCIES,
+  type WeeklyAvailabilityConfig,
+} from '../utils/volunteerAvailability.ts';
 
 export interface ITeachingPreferences {
   subjects: TeachingSubject[];
@@ -64,6 +71,7 @@ export interface IStudentPreference extends Document {
   preferredLocations: string[];
   preferredDays: DayOfWeek[];
   preferredTimings: TimingSlot[];
+  weeklyAvailability?: WeeklyAvailabilityConfig | null;
   volunteeringMode: VolunteeringMode;
   allowMaybeReminders: boolean;
   homeCity?: string;
@@ -278,6 +286,49 @@ const studentPreferenceSchema = new Schema<IStudentPreference>(
       type: [String],
       enum: TIMING_SLOTS,
       default: [],
+    },
+    weeklyAvailability: {
+      type: new Schema<WeeklyAvailabilityConfig>(
+        {
+          configured: {type: Boolean, default: false},
+          days: {
+            type: [
+              new Schema(
+                {
+                  dayOfWeek: {type: String, enum: PROGRAMME_DAYS_OF_WEEK, required: true},
+                  morning: {type: Boolean, default: false},
+                  afternoon: {type: Boolean, default: false},
+                  evening: {type: Boolean, default: false},
+                  customStartTime: {type: String, default: null, trim: true, maxlength: 10},
+                  customEndTime: {type: String, default: null, trim: true, maxlength: 10},
+                },
+                {_id: false}
+              ),
+            ],
+            default: [],
+          },
+          preferredFrequency: {
+            type: String,
+            enum: [...VOLUNTEER_FREQUENCIES, null],
+            default: null,
+          },
+          preferredCommitment: {
+            type: String,
+            enum: [...VOLUNTEER_COMMITMENTS, null],
+            default: null,
+          },
+          validityType: {
+            type: String,
+            enum: AVAILABILITY_VALIDITY_TYPES,
+            default: 'current',
+          },
+          availableUntilDate: {type: Date, default: null},
+          routineNote: {type: String, default: '', trim: true, maxlength: 400},
+          updatedAt: {type: Date, default: null},
+        },
+        {_id: false}
+      ),
+      default: null,
     },
     volunteeringMode: {
       type: String,

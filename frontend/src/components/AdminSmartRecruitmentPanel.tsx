@@ -23,6 +23,12 @@ import {
   VOLUNTEERING_SECTORS,
   getEducationClassificationMeta,
 } from '../utils/volunteeringSectors';
+import {
+  DAY_SHORT_LABELS,
+  VOLUNTEER_FREQUENCY_LABELS,
+  type ProgrammeDayOfWeek,
+  type VolunteerFrequency,
+} from '../utils/volunteerAvailability';
 
 interface AdminSmartRecruitmentPanelProps {
   token: string | null;
@@ -510,6 +516,276 @@ export const AdminSmartRecruitmentPanel: React.FC<AdminSmartRecruitmentPanelProp
                           <div className="flex justify-between text-amber-800"><span>Legacy defaulted</span><span className="tabular-nums font-medium">{analytics.applicantCategoryBreakdown.programmes.legacyDefaulted}</span></div>
                           <div className="flex justify-between text-rose-800 pt-1 border-t border-border-subtle"><span>Eligibility rejections</span><span className="tabular-nums font-medium">{analytics.eligibilityRejections?.programmes ?? 0}</span></div>
                         </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {(analytics.profileCompletionGaps ||
+                analytics.availabilityDistribution ||
+                analytics.ngoWeeklyScheduleStats ||
+                analytics.programmeMatchRates ||
+                analytics.programmeAttendanceTrends ||
+                analytics.sectorInterestsByClassification) && (
+                <div className="space-y-4">
+                  <div className="grid lg:grid-cols-2 gap-4">
+                    {analytics.profileCompletionGaps && (
+                      <div className="rounded-xl border border-border-subtle bg-surface p-5 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-sm font-semibold text-ink-primary">
+                            Profile Completion Gaps
+                          </h3>
+                          <span className="text-[11px] text-ink-secondary">
+                            {analytics.profileCompletionGaps.totalProfilesEvaluated} evaluated
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                          <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-2.5">
+                            <div className="text-emerald-900">Complete</div>
+                            <div className="text-lg font-semibold text-emerald-950 tabular-nums">
+                              {analytics.profileCompletionGaps.completeProfiles}
+                            </div>
+                          </div>
+                          <div className="rounded-lg bg-amber-50 border border-amber-200 p-2.5">
+                            <div className="text-amber-900">No Sectors</div>
+                            <div className="text-lg font-semibold text-amber-950 tabular-nums">
+                              {analytics.profileCompletionGaps.incompleteSectors}
+                            </div>
+                          </div>
+                          <div className="rounded-lg bg-amber-50 border border-amber-200 p-2.5">
+                            <div className="text-amber-900">No Edu Prefs</div>
+                            <div className="text-lg font-semibold text-amber-950 tabular-nums">
+                              {analytics.profileCompletionGaps.incompleteTeachingPreferences}
+                            </div>
+                          </div>
+                          <div className="rounded-lg bg-rose-50 border border-rose-200 p-2.5">
+                            <div className="text-rose-900">No Availability</div>
+                            <div className="text-lg font-semibold text-rose-950 tabular-nums">
+                              {analytics.profileCompletionGaps.incompleteAvailability}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {analytics.programmeMatchRates && (
+                      <div className="rounded-xl border border-border-subtle bg-surface p-5 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-sm font-semibold text-ink-primary">
+                            Programme Match Rates &amp; Confirmations
+                          </h3>
+                          <span className="text-[11px] text-ink-secondary">
+                            Advisory matching
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                          <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-2.5">
+                            <div className="text-emerald-900">Full Match</div>
+                            <div className="text-lg font-semibold text-emerald-950 tabular-nums">
+                              {analytics.programmeMatchRates.full}
+                            </div>
+                          </div>
+                          <div className="rounded-lg bg-amber-50 border border-amber-200 p-2.5">
+                            <div className="text-amber-900">Partial</div>
+                            <div className="text-lg font-semibold text-amber-950 tabular-nums">
+                              {analytics.programmeMatchRates.partial}
+                            </div>
+                          </div>
+                          <div className="rounded-lg bg-rose-50 border border-rose-200 p-2.5">
+                            <div className="text-rose-900">Conflict</div>
+                            <div className="text-lg font-semibold text-rose-950 tabular-nums">
+                              {analytics.programmeMatchRates.none}
+                            </div>
+                          </div>
+                          <div className="rounded-lg bg-canvas border border-border-subtle p-2.5">
+                            <div className="text-ink-secondary">Missing Avail.</div>
+                            <div className="text-lg font-semibold text-ink-primary tabular-nums">
+                              {analytics.programmeMatchRates.availability_missing}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="text-[11px] text-ink-secondary flex flex-wrap gap-x-4 gap-y-1">
+                          <span>Awaiting confirmation: <strong className="text-amber-900">{analytics.programmeMatchRates.assignmentPendingConfirmation}</strong></span>
+                          <span>Confirmed: <strong className="text-emerald-800">{analytics.programmeMatchRates.assignmentAccepted}</strong></span>
+                          <span>Declined: <strong className="text-rose-800">{analytics.programmeMatchRates.assignmentDeclined}</strong></span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid lg:grid-cols-2 gap-4">
+                    {analytics.availabilityDistribution && (
+                      <div className="rounded-xl border border-border-subtle bg-surface p-5 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-sm font-semibold text-ink-primary">
+                            Volunteer Weekly Availability
+                          </h3>
+                          <span className="text-[11px] text-ink-secondary">
+                            {analytics.availabilityDistribution.declaredCount} declared · {analytics.availabilityDistribution.undeclaredCount} undeclared
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-7 gap-1.5 text-center text-[11px]">
+                          {analytics.availabilityDistribution.byDay.map((d) => {
+                            const maxDay = Math.max(
+                              1,
+                              ...analytics.availabilityDistribution!.byDay.map((x) => x.count)
+                            );
+                            const pct = Math.round((d.count / maxDay) * 100);
+                            return (
+                              <div key={d.day} className="space-y-1">
+                                <div className="h-14 rounded bg-surface-muted flex items-end overflow-hidden">
+                                  <div
+                                    className="w-full bg-sage rounded-t transition-all"
+                                    style={{height: `${d.count > 0 ? Math.max(12, pct) : 0}%`}}
+                                  />
+                                </div>
+                                <div className="font-semibold text-ink-primary tabular-nums">{d.count}</div>
+                                <div className="text-[10px] text-ink-secondary">
+                                  {DAY_SHORT_LABELS[d.day as ProgrammeDayOfWeek] || d.day.slice(0, 3)}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                        {analytics.availabilityDistribution.byFrequency.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-1 text-[11px]">
+                            {analytics.availabilityDistribution.byFrequency.map((f) => (
+                              <span
+                                key={f.frequency}
+                                className="px-2 py-0.5 rounded border border-border-subtle bg-canvas text-ink-secondary tabular-nums"
+                              >
+                                {VOLUNTEER_FREQUENCY_LABELS[f.frequency as VolunteerFrequency] || f.frequency}:{' '}
+                                <strong className="text-ink-primary">{f.count}</strong>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {analytics.programmeAttendanceTrends && (
+                      <div className="rounded-xl border border-border-subtle bg-surface p-5 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-sm font-semibold text-ink-primary">
+                            Programme Session &amp; Attendance Trends
+                          </h3>
+                          <span className="text-[11px] text-ink-secondary">
+                            {analytics.programmeAttendanceTrends.totalSessions} total sessions
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                          <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-2.5">
+                            <div className="text-emerald-900">Completed</div>
+                            <div className="text-lg font-semibold text-emerald-950 tabular-nums">
+                              {analytics.programmeAttendanceTrends.completedSessions}
+                            </div>
+                          </div>
+                          <div className="rounded-lg bg-canvas border border-border-subtle p-2.5">
+                            <div className="text-ink-secondary">Scheduled</div>
+                            <div className="text-lg font-semibold text-ink-primary tabular-nums">
+                              {analytics.programmeAttendanceTrends.scheduledSessions}
+                            </div>
+                          </div>
+                          <div className="rounded-lg bg-rose-50 border border-rose-200 p-2.5">
+                            <div className="text-rose-900">Cancelled</div>
+                            <div className="text-lg font-semibold text-rose-950 tabular-nums">
+                              {analytics.programmeAttendanceTrends.cancelledSessions}
+                            </div>
+                          </div>
+                          <div className="rounded-lg bg-amber-50 border border-amber-200 p-2.5">
+                            <div className="text-amber-900">Absences</div>
+                            <div className="text-lg font-semibold text-amber-950 tabular-nums">
+                              {analytics.programmeAttendanceTrends.totalAbsencesReported}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="text-[11px] text-ink-secondary flex flex-wrap gap-x-4 gap-y-1">
+                          <span>QR check-ins: <strong className="text-ink-primary">{analytics.programmeAttendanceTrends.totalCheckIns}</strong></span>
+                          <span>Confirmed: <strong className="text-emerald-800">{analytics.programmeAttendanceTrends.confirmedCheckIns}</strong></span>
+                          <span>Verified hours: <strong className="text-ink-primary">{analytics.programmeAttendanceTrends.verifiedHoursFromCheckIns}h</strong></span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {analytics.ngoWeeklyScheduleStats && (
+                    <div className="rounded-xl border border-border-subtle bg-surface p-5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-sm font-semibold text-ink-primary">
+                          NGO Weekly Programme Schedules
+                        </h3>
+                        <div className="text-[11px] text-ink-secondary flex flex-wrap gap-x-3 gap-y-1">
+                          <span>Total: <strong>{analytics.ngoWeeklyScheduleStats.totalProgrammes}</strong></span>
+                          <span>Custom per-day: <strong>{analytics.ngoWeeklyScheduleStats.customPerDaySchedules}</strong></span>
+                          <span>Legacy uniform: <strong>{analytics.ngoWeeklyScheduleStats.uniformLegacySchedules}</strong></span>
+                          <span>Avg days/wk: <strong>{analytics.ngoWeeklyScheduleStats.averageDaysPerWeek}</strong></span>
+                          <span>Must-attend-all: <strong>{analytics.ngoWeeklyScheduleStats.mustAttendAllCount}</strong></span>
+                          <span>Day choice: <strong>{analytics.ngoWeeklyScheduleStats.allowDaySelectionCount}</strong></span>
+                          <span>Flexible: <strong>{analytics.ngoWeeklyScheduleStats.acceptFlexibleCount}</strong></span>
+                        </div>
+                      </div>
+                      {analytics.ngoWeeklyScheduleStats.programmes.length > 0 && (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-xs text-left">
+                            <thead className="border-b border-border-subtle text-ink-secondary">
+                              <tr>
+                                <th className="py-1.5 pr-3 font-medium">Programme</th>
+                                <th className="py-1.5 pr-3 font-medium">Sector</th>
+                                <th className="py-1.5 pr-3 font-medium">Days / Week</th>
+                                <th className="py-1.5 pr-3 font-medium">Policy</th>
+                                <th className="py-1.5 font-medium">Status</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-border-subtle">
+                              {analytics.ngoWeeklyScheduleStats.programmes.slice(0, 12).map((p) => (
+                                <tr key={p.programmeId}>
+                                  <td className="py-2 pr-3 font-medium text-ink-primary">{p.name}</td>
+                                  <td className="py-2 pr-3 text-ink-secondary">{p.sector}</td>
+                                  <td className="py-2 pr-3 tabular-nums">{p.daysPerWeek}</td>
+                                  <td className="py-2 pr-3 text-ink-secondary">
+                                    {p.mustAttendAllDays ? 'All days required' : 'Flexible / day choice'}
+                                  </td>
+                                  <td className="py-2 text-ink-secondary capitalize">{p.status.replace(/_/g, ' ')}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {analytics.sectorInterestsByClassification && (
+                    <div className="rounded-xl border border-border-subtle bg-surface p-5 space-y-3">
+                      <h3 className="text-sm font-semibold text-ink-primary">
+                        Sector Interests by Volunteer Classification
+                      </h3>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-xs text-left">
+                          <thead className="border-b border-border-subtle text-ink-secondary">
+                            <tr>
+                              <th className="py-1.5 pr-3 font-medium">Sector</th>
+                              <th className="py-1.5 pr-3 font-medium text-right">Students</th>
+                              <th className="py-1.5 pr-3 font-medium text-right">Graduates / Non-Students</th>
+                              <th className="py-1.5 font-medium text-right">Total</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-border-subtle">
+                            {VOLUNTEERING_SECTORS.map((sec) => {
+                              const stu = analytics.sectorInterestsByClassification?.student[sec] || 0;
+                              const grad = analytics.sectorInterestsByClassification?.graduate[sec] || 0;
+                              return (
+                                <tr key={sec}>
+                                  <td className="py-1.5 pr-3 font-medium text-ink-primary">{sec}</td>
+                                  <td className="py-1.5 pr-3 text-right tabular-nums text-sky-800">{stu}</td>
+                                  <td className="py-1.5 pr-3 text-right tabular-nums text-violet-800">{grad}</td>
+                                  <td className="py-1.5 text-right tabular-nums font-semibold">{stu + grad}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
                       </div>
                     </div>
                   )}
